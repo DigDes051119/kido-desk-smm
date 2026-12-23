@@ -35,6 +35,10 @@ function setupAutoUpdater() {
     });
   });
 
+  autoUpdater.on("update-not-available", () => {
+    sendUpdaterStatus({ state: "up-to-date" });
+  });
+
   autoUpdater.on("download-progress", (progress) => {
     sendUpdaterStatus({
       state: "downloading",
@@ -194,7 +198,13 @@ if (!gotLock) {
 
   ipcMain.on("updater:check", () => {
     if (app.isPackaged && autoUpdater) {
-      autoUpdater.checkForUpdates().catch(() => {});
+      sendUpdaterStatus({ state: "checking" });
+      autoUpdater.checkForUpdates().catch((err) => {
+        sendUpdaterStatus({
+          state: "error",
+          message: err && err.message ? err.message : String(err),
+        });
+      });
     }
   });
 

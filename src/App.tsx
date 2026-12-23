@@ -26,7 +26,7 @@ import { NotificationsDrawer } from "./components/NotificationsDrawer";
 import { M3Button } from "./components/M3Components";
 
 interface UpdateStatus {
-  state: "downloading" | "downloaded" | "error";
+  state: "checking" | "up-to-date" | "downloading" | "downloaded" | "error";
   version?: string;
   percent?: number;
   message?: string;
@@ -66,15 +66,22 @@ export default function App() {
   const seenNotifIds = useRef<Set<string>>(new Set());
 
   useEffect(() => {
+    let resetTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = window.kidoDesktop?.onUpdateStatus?.((info) => {
-      if (info.state === "downloading" || info.state === "downloaded") {
-        setUpdateInfo((prev) => ({
-          ...info,
-          version: info.version || prev?.version,
-        }));
+      if (resetTimer) {
+        clearTimeout(resetTimer);
+        resetTimer = null;
+      }
+      setUpdateInfo((prev) => ({
+        ...info,
+        version: info.version || (info.state === "downloading" || info.state === "downloaded" ? prev?.version : undefined),
+      }));
+      if (info.state === "up-to-date" || info.state === "error") {
+        resetTimer = setTimeout(() => setUpdateInfo(null), 5000);
       }
     });
     return () => {
+      if (resetTimer) clearTimeout(resetTimer);
       unsubscribe?.();
     };
   }, []);
@@ -226,6 +233,23 @@ export default function App() {
           </button>
 
           <div className="m3-sidebar-footer">
+            {isDesktop && (
+              <button
+                type="button"
+                className="m3-btn m3-btn-tonal"
+                style={{ width: "100%", height: 34, fontSize: 12, marginBottom: 10 }}
+                disabled={updateInfo?.state === "checking" || updateInfo?.state === "downloading"}
+                onClick={() => window.kidoDesktop?.checkForUpdates?.()}
+              >
+                {updateInfo?.state === "checking"
+                  ? "Проверяю…"
+                  : updateInfo?.state === "up-to-date"
+                  ? "Актуальная версия"
+                  : updateInfo?.state === "downloading"
+                  ? `Загрузка ${updateInfo.percent ?? 0}%…`
+                  : "Проверить обновления"}
+              </button>
+            )}
             Бишкек · Kido Desk
             <br />
             Пост за 3 дн. · Reels за 4 дн.
@@ -258,14 +282,14 @@ export default function App() {
               <span>
                 {updateInfo.state === "downloading"
                   ? `Скачивается обновление${updateInfo.version ? ` v${updateInfo.version}` : ""} (${updateInfo.percent ?? 0}%)…`
-                  : `Обновление${updateInfo.version ? ` v${updateInfo.version}` : ""} готово к установке`}
+                  : `Доступно обновление${updateInfo.version ? ` v${updateInfo.version}` : ""}`}
               </span>
               {updateInfo.state === "downloaded" && (
                 <M3Button
                   variant="yellow"
                   onClick={() => window.kidoDesktop?.installUpdate?.()}
                 >
-                  Перезапустить и обновить
+                  {updateInfo.version ? `Обновить до ${updateInfo.version}` : "Перезапустить и обновить"}
                 </M3Button>
               )}
             </div>

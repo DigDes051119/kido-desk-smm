@@ -19,7 +19,7 @@ jobs:
           java-version: 21
       - name: Build Material Design 3 Web Bundle
         run: |
-          npm install
+          npm install --ignore-scripts
           npm run build:web
       - name: Prepare Capacitor Android Project
         working-directory: mobile
@@ -29,7 +29,9 @@ jobs:
           npx cap sync android
       - name: Build Debug APK
         working-directory: mobile/android
-        run: ./gradlew assembleDebug
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:

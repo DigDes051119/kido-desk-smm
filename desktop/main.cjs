@@ -1,0 +1,247 @@
+const { app, BrowserWindow, Notification, Tray, Menu, nativeImage, dialog, ipcMain } = require("electron");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require("electron-updater"));
+} catch {
+  // Optional in dev environments without bundled updater
+}
+
+const PORT = Number(process.env.SMM_PORT || 4789);
+let mainWindow = null;
+let tray = null;
+let serverHandle = null;
+let isQuitting = false;
+let updateTimer = null;
+
+function sendUpdaterStatus(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("updater:status", payload);
+  }
+}
+
+function setupAutoUpdater() {
+  if (!autoUpdater || !app.isPackaged) return;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on("update-available", (info) => {
+    sendUpdaterStatus({
+      state: "downloading",
+      version: info?.version || "",
+      percent: 0,
+    });
+  });
+
+  autoUpdater.on("download-progress", (progress) => {
+    sendUpdaterStatus({
+      state: "downloading",
+      percent: Math.round(progress?.percent || 0),
+    });
+  });
+
+  autoUpdater.on("update-downloaded", (info) => {
+    sendUpdaterStatus({
+      state: "downloaded",
+      version: info?.version || "",
+      percent: 100,
+    });
+    showNativeNotification({
+      title: "Доступно обновление Kido Desk SMM Studio",
+      body: `Версия ${info?.version || ""} скачана. Нажмите «Перезапустить и обновить».`,
+    });
+  });
+
+  autoUpdater.on("error", (err) => {
+    sendUpdaterStatus({
+      state: "error",
+      message: err && err.message ? err.message : String(err),
+    });
+  });
+
+  setTimeout(() => {
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 6000);
+
+  updateTimer = setInterval(() => {
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 4 * 60 * 60 * 1000);
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  function showNativeNotification(notif) {
+    if (!Notification.isSupported()) return;
+    const n = new Notification({
+      title: notif.title || "Kido Desk SMM Studio",
+      body: notif.body || "",
+      urgency: notif.priority === "high" ? "critical" : "normal",
+    });
+    n.on("click", () => {
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+    n.show();
+  }
+
+  function createWindow() {
+    mainWindow = new BrowserWindow({
+      width: 1280,
+      height: 820,
+      minWidth: 400,
+      minHeight: 680,
+      title: "Kido Desk SMM Studio",
+      backgroundColor: "#CED6E2",
+      frame: false,
+      autoHideMenuBar: true,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, "preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+
+    mainWindow.once("ready-to-show", () => {
+      if (mainWindow) {
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+
+    mainWindow.loadURL(`http://127.0.0.1:${PORT}`);
+
+    mainWindow.on("close", (event) => {
+      if (!isQuitting && tray) {
+        event.preventDefault();
+        mainWindow.hide();
+      }
+    });
+  }
+
+  function createTray() {
+    const icon = nativeImage.createFromDataURL(
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAKklEQVR42mNgGGhg2sM0/D8jI6OGBgZGDQ3/GVkYmP4zMjIyMDAwAAB22AQF5u4n1AAAAABJRU5ErkJggg=="
+    );
+    tray = new Tray(icon);
+    tray.setToolTip("Kido Desk SMM Studio");
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: "Открыть Kido Desk SMM Studio",
+        click: () => {
+          if (mainWindow) {
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        },
+      },
+      {
+        label: "Тестовое уведомление",
+        click: () =>
+          showNativeNotification({
+            title: "Kido Desk SMM Studio",
+            body: "Фоновый мониторинг напоминаний и 2FA активен.",
+          }),
+      },
+      { type: "separator" },
+      {
+        label: "Выход",
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    tray.setContextMenu(contextMenu);
+    tray.on("double-click", () => {
+      if (mainWindow) {
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+  }
+
+  app.setAppUserModelId("kg.kidodesk.smmstudio");
+
+  ipcMain.on("window:minimize", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+  });
+
+  ipcMain.on("window:toggle-maximize", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  });
+
+  ipcMain.on("window:close", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+  });
+
+  ipcMain.on("updater:check", () => {
+    if (app.isPackaged && autoUpdater) {
+      autoUpdater.checkForUpdates().catch(() => {});
+    }
+  });
+
+  ipcMain.on("updater:install", () => {
+    if (autoUpdater) {
+      isQuitting = true;
+      autoUpdater.quitAndInstall(false, true);
+    }
+  });
+
+  app.whenReady().then(async () => {
+    try {
+      const dataDir = path.join(app.getPath("userData"), "data");
+      const serverUrl = pathToFileURL(path.join(__dirname, "..", "server", "index.mjs")).href;
+      const { startServer } = await import(serverUrl);
+
+      serverHandle = await startServer({
+        port: PORT,
+        dataDir,
+        onNotify: showNativeNotification,
+      });
+
+      createTray();
+      createWindow();
+      setupAutoUpdater();
+
+      app.on("activate", () => {
+        if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      });
+    } catch (err) {
+      dialog.showErrorBox(
+        "Kido Desk SMM Studio",
+        `Не удалось запустить приложение:\n${err && err.message ? err.message : String(err)}`
+      );
+      isQuitting = true;
+      app.quit();
+    }
+  });
+
+  app.on("before-quit", () => {
+    isQuitting = true;
+    if (updateTimer) {
+      clearInterval(updateTimer);
+      updateTimer = null;
+    }
+    if (serverHandle) {
+      serverHandle.stop();
+    }
+  });
+}

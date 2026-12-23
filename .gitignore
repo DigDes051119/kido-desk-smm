@@ -1,0 +1,15 @@
+node_modules/
+dist/
+release/
+data/
+.playwright-profiles/
+.env
+.env.*
+*.log
+.DS_Store
+mobile/node_modules/
+mobile/android/local.properties
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/capacitor-cordova-android-plugins/build/

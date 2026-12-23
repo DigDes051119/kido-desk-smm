@@ -1,0 +1,534 @@
+import fs from "node:fs";
+import path from "node:path";
+import { chromium } from "playwright-core";
+
+const MIN_POST_COOLDOWN_MS = 4 * 60 * 60 * 1000; // 4 hours between posts per platform
+const MAX_POSTS_PER_24H = 2; // Max 2 posts per 24h per platform
+const STATS_SYNC_COOLDOWN_MS = 60 * 60 * 1000; // Min 60 min between stats syncs
+const MAX_STATS_POSTS_PER_RUN = 8; // Max 8 recent posts per sync run
+
+function randInt(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+async function humanDelay(page, minMs = 900, maxMs = 2100) {
+  await page.waitForTimeout(randInt(minMs, maxMs));
+}
+
+async function humanType(page, locator, text) {
+  await locator.click({ timeout: 10000 });
+  await humanDelay(page, 450, 950);
+  const lines = String(text || "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.length > 0) {
+      // Type in small natural bursts with jittered keystroke delays
+      for (const ch of line) {
+        await page.keyboard.type(ch, { delay: randInt(25, 70) });
+      }
+    }
+    if (i < lines.length - 1) {
+      await page.keyboard.press("Shift+Enter");
+      await humanDelay(page, 180, 460);
+    }
+  }
+  await humanDelay(page, 500, 1100);
+}
+
+function isThreadsUrl(url) {
+  const u = (url || "").toLowerCase();
+  return u.includes("threads.com") || u.includes("threads.net");
+}
+
+function parseCompactNumber(raw) {
+  if (!raw) return 0;
+  const s = String(raw).replace(/\s+/g, "").replace(",", ".").toUpperCase();
+  const num = parseFloat(s);
+  if (Number.isNaN(num)) return 0;
+  if (s.includes("K") || s.includes("ТЫС")) return Math.round(num * 1000);
+  if (s.includes("M") || s.includes("МЛН")) return Math.round(num * 1_000_000);
+  return Math.round(num);
+}
+
+async function downloadToTemp(url, targetDir) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Не удалось скачать медиа (${res.status})`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const contentType = res.headers.get("content-type") || "image/jpeg";
+  const ext = contentType.includes("png") ? ".png" : contentType.includes("webp") ? ".webp" : ".jpg";
+  const filePath = path.join(targetDir, `web-${Date.now()}${ext}`);
+  fs.writeFileSync(filePath, buf);
+  return filePath;
+}
+
+export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
+  let busy = false;
+
+  function getProfileDir(platform) {
+    const dir = path.join(store.profilesDir, platform);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  async function launchContext(platform) {
+    const userDataDir = getProfileDir(platform);
+    return chromium.launchPersistentContext(userDataDir, {
+      channel: "chrome",
+      headless: false,
+      chromiumSandbox: true,
+      locale: "ru-RU",
+      timezoneId: "Asia/Bishkek",
+      viewport: { width: 1366, height: 840 },
+      args: ["--disable-blink-features=AutomationControlled"],
+      ignoreDefaultArgs: ["--enable-automation"],
+    });
+  }
+
+  function looksLikeAuthPage(url, bodyText = "") {
+    const lowerUrl = (url || "").toLowerCase();
+    const lowerText = (bodyText || "").toLowerCase();
+    if (
+      lowerUrl.includes("/accounts/login") ||
+      lowerUrl.includes("/challenge") ||
+      lowerUrl.includes("/checkpoint") ||
+      lowerUrl.includes("/two_factor") ||
+      lowerUrl.includes("/login")
+    ) {
+      return true;
+    }
+    if (
+      lowerText.includes("log in with instagram") ||
+      lowerText.includes("войти через instagram") ||
+      lowerText.includes("enter the 6-digit code") ||
+      lowerText.includes("двухфакторная аутентификация") ||
+      lowerText.includes("подтвердите, что это вы")
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function looksLikeRestrictionOrChallenge(url, bodyText = "") {
+    const lowerUrl = (url || "").toLowerCase();
+    const lowerText = (bodyText || "").toLowerCase();
+    const urlSignals = ["/challenge", "/checkpoint", "/two_factor", "/suspended", "/disabled"];
+    if (urlSignals.some((s) => lowerUrl.includes(s))) {
+      return "Обнаружена проверка безопасности / 2FA или чекпоинт Meta";
+    }
+    const textSignals = [
+      "try again later",
+      "повторите попытку позже",
+      "we restrict certain activity",
+      "ограничиваем определенные действия",
+      "ограничиваем определённые действия",
+      "action blocked",
+      "действие заблокировано",
+      "confirm you're human",
+      "подтвердите, что вы человек",
+      "suspicious",
+      "подозрительн",
+    ];
+    if (textSignals.some((s) => lowerText.includes(s))) {
+      return "Обнаружено ограничение активности или предупреждение безопасности Meta";
+    }
+    return null;
+  }
+
+  function disableAutoPublishCircuitBreaker(reason) {
+    const state = store.readState();
+    if (state.settings.autoPublish) {
+      state.settings.autoPublish = false;
+      store.writeState(state);
+      store.addLog(`Автопубликация автоматически поставлена на паузу: ${reason}`, "warn");
+    }
+  }
+
+  function notifyAuthIssue(platform, reason, tripBreaker = false) {
+    if (tripBreaker) {
+      disableAutoPublishCircuitBreaker(reason);
+    }
+    store.setSessionStatus(platform, "needs_relogin", reason);
+    store.addLog(`[${platform}] Требуется внимание / пауза: ${reason}`, "warn");
+    const notif = store.createNotification({
+      type: "auth_required",
+      platform,
+      priority: "high",
+      title: `Пауза безопасности: ${platform === "instagram" ? "Instagram" : "Threads"}`,
+      body: `${reason}. Откройте раздел Playwright, проверьте вручную и выдержите паузу до 24 ч.`,
+    });
+    if (notif && onAuthRequired) {
+      onAuthRequired(notif);
+    }
+  }
+
+  function checkPublishRateLimits(platform) {
+    const state = store.readState();
+    const now = Date.now();
+    const recent = state.posts
+      .filter((p) => p.platform === platform && p.status === "published" && p.publishedAt)
+      .map((p) => new Date(p.publishedAt).getTime())
+      .filter((ts) => !Number.isNaN(ts))
+      .sort((a, b) => b - a);
+
+    if (recent.length > 0 && now - recent[0] < MIN_POST_COOLDOWN_MS) {
+      const waitMin = Math.ceil((MIN_POST_COOLDOWN_MS - (now - recent[0])) / 60000);
+      return `Защита от бана: пауза между постами 4 ч. Следующая публикация через ~${waitMin} мин.`;
+    }
+
+    const last24h = recent.filter((ts) => now - ts < 24 * 60 * 60 * 1000);
+    if (last24h.length >= MAX_POSTS_PER_24H) {
+      return `Защита от бана: достигнут лимит ${MAX_POSTS_PER_24H} публикации за 24 ч для ${platform}.`;
+    }
+    return null;
+  }
+
+  async function openManualLogin(platform) {
+    if (busy) {
+      throw new Error("Playwright сейчас занят другой операцией. Подождите пару секунд.");
+    }
+    busy = true;
+    let context = null;
+    try {
+      const targetUrl =
+        platform === "instagram"
+          ? "https://www.instagram.com/accounts/login/"
+          : "https://www.threads.com/login";
+      store.addLog(`[${platform}] Открыто окно Chrome для ручного входа.`);
+      context = await launchContext(platform);
+      const page = context.pages()[0] || (await context.newPage());
+      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 30000 }).catch(() => {});
+
+      // Keep window open until user signs in or closes it (max 5 minutes)
+      let loggedIn = false;
+      const deadline = Date.now() + 5 * 60 * 1000;
+      while (Date.now() < deadline && !page.isClosed()) {
+        const url = page.url();
+        const isStillLogin =
+          url.includes("/accounts/login") ||
+          url.includes("/login") ||
+          url.includes("/challenge") ||
+          url.includes("/checkpoint") ||
+          url.includes("/two_factor");
+
+        if (!isStillLogin && (url.includes("instagram.com") || isThreadsUrl(url))) {
+          const hasAuthCookie = (await context.cookies()).some(
+            (c) => c.name === "sessionid" && c.value.length > 5
+          );
+          if (hasAuthCookie) {
+            loggedIn = true;
+            break;
+          }
+        }
+        await page.waitForTimeout(2000);
+      }
+
+      if (loggedIn) {
+        store.setSessionStatus(platform, "logged_in", "Сессия сохранена и активна");
+        store.addLog(`[${platform}] Вход выполнен, сессия сохранена.`, "info");
+        await humanDelay(page, 1400, 2200).catch(() => {});
+        return { ok: true, status: "logged_in" };
+      } else {
+        store.addLog(`[${platform}] Окно входа закрыто до подтверждения сессии.`, "warn");
+        return { ok: false, status: "unknown" };
+      }
+    } finally {
+      if (context) {
+        await context.close().catch(() => {});
+      }
+      busy = false;
+    }
+  }
+
+  async function checkSession(platform) {
+    if (busy) {
+      return { ok: false, message: "Playwright сейчас занят" };
+    }
+    busy = true;
+    let context = null;
+    try {
+      const targetUrl =
+        platform === "instagram"
+          ? "https://www.instagram.com/"
+          : "https://www.threads.com/";
+      context = await launchContext(platform);
+      const page = context.pages()[0] || (await context.newPage());
+      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+      await humanDelay(page, 3000, 4600);
+
+      const cookies = await context.cookies();
+      const hasSessionCookie = cookies.some(
+        (c) => c.name === "sessionid" && c.value.length > 5
+      );
+      const url = page.url();
+      const text = await page.locator("body").innerText().catch(() => "");
+
+      const challenge = looksLikeRestrictionOrChallenge(url, text);
+      if (challenge) {
+        notifyAuthIssue(platform, challenge, true);
+        return { ok: false, status: "needs_relogin", reason: challenge };
+      }
+
+      if (!hasSessionCookie || looksLikeAuthPage(url, text)) {
+        const reason = "Сессия не найдена или истекла";
+        notifyAuthIssue(platform, reason, false);
+        return { ok: false, status: "needs_relogin", reason };
+      }
+
+      store.setSessionStatus(platform, "logged_in", "Сессия активна");
+      store.addLog(`[${platform}] Проверка сессии: вход активен.`);
+      return { ok: true, status: "logged_in" };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      store.addLog(`[${platform}] Ошибка проверки сессии: ${msg}`, "error");
+      return { ok: false, status: "error", message: msg };
+    } finally {
+      if (context) await context.close().catch(() => {});
+      busy = false;
+    }
+  }
+
+  async function publishPost(post) {
+    if (busy) {
+      return { ok: false, message: "Playwright сейчас занят другой операцией" };
+    }
+
+    // Hard safety rate limits checked BEFORE launching Chrome
+    const limitError = checkPublishRateLimits(post.platform);
+    if (limitError) {
+      store.addLog(`[${post.platform}] ${limitError}`, "warn");
+      return { ok: false, rateLimited: true, message: limitError };
+    }
+
+    busy = true;
+    let context = null;
+    const tempFiles = [];
+
+    try {
+      store.addLog(`[${post.platform}] Начало безопасной публикации: «${post.title}»`);
+      context = await launchContext(post.platform);
+      const page = context.pages()[0] || (await context.newPage());
+
+      const baseUrl =
+        post.platform === "instagram"
+          ? "https://www.instagram.com/"
+          : "https://www.threads.com/";
+      await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+      await humanDelay(page, 3200, 5200);
+
+      const cookies = await context.cookies();
+      const hasSession = cookies.some((c) => c.name === "sessionid" && c.value.length > 5);
+      const bodyText = await page.locator("body").innerText().catch(() => "");
+
+      const challenge = looksLikeRestrictionOrChallenge(page.url(), bodyText);
+      if (challenge) {
+        notifyAuthIssue(post.platform, challenge, true);
+        return { ok: false, authRequired: true, message: challenge };
+      }
+
+      if (!hasSession || looksLikeAuthPage(page.url(), bodyText)) {
+        const reason = "Для публикации требуется повторный вход или 2FA";
+        notifyAuthIssue(post.platform, reason, true);
+        return { ok: false, authRequired: true, message: reason };
+      }
+
+      // Resolve media files (local uploads or download remote Supabase/web media URLs)
+      const localFiles = [];
+      for (const m of post.media || []) {
+        if (m.source === "upload" && m.filename) {
+          const full = path.join(store.mediaDir, m.filename);
+          if (fs.existsSync(full)) {
+            localFiles.push(full);
+            continue;
+          }
+        }
+        if (m.url?.startsWith("http")) {
+          const downloaded = await downloadToTemp(m.url, store.mediaDir);
+          tempFiles.push(downloaded);
+          localFiles.push(downloaded);
+        }
+      }
+
+      if (post.platform === "threads") {
+        const composeBtn = page
+          .locator('button:has-text("New thread"), button:has-text("Новая ветка"), [aria-label*="Create"], [aria-label*="Создать"], div[role="button"]:has-text("Start a thread"), div[role="button"]:has-text("Начать ветку")')
+          .first();
+        await composeBtn.click({ timeout: 12000 });
+        await humanDelay(page, 1400, 2600);
+
+        const editor = page.locator('[contenteditable="true"]').first();
+        await humanType(page, editor, post.caption);
+
+        if (localFiles.length > 0) {
+          const fileInput = page.locator('input[type="file"]').first();
+          await fileInput.setInputFiles(localFiles);
+          await humanDelay(page, 2800, 4600);
+        }
+
+        const postBtn = page
+          .locator('div[role="button"]:has-text("Post"), button:has-text("Post"), div[role="button"]:has-text("Опубликовать"), button:has-text("Опубликовать")')
+          .last();
+        await humanDelay(page, 900, 1700);
+        await postBtn.click({ timeout: 10000 });
+        await humanDelay(page, 4500, 6800);
+
+        const postBody = await page.locator("body").innerText().catch(() => "");
+        const postChallenge = looksLikeRestrictionOrChallenge(page.url(), postBody);
+        if (postChallenge) {
+          notifyAuthIssue("threads", postChallenge, true);
+          return { ok: false, authRequired: true, message: postChallenge };
+        }
+
+        store.addLog(`[threads] Опубликовано: «${post.title}»`, "info");
+        return { ok: true, publishedUrl: page.url() };
+      }
+
+      // Instagram flow
+      if (localFiles.length === 0) {
+        return {
+          ok: false,
+          message: "Для публикации в Instagram нужно прикрепить фото или видео Reels.",
+        };
+      }
+
+      const createBtn = page
+        .locator('a:has-text("Create"), a:has-text("Создать"), [aria-label*="New post"], [aria-label*="Новая публикация"], svg[aria-label*="Создать"], svg[aria-label*="New post"]')
+        .first();
+      await createBtn.click({ timeout: 12000 });
+      await humanDelay(page, 1700, 2900);
+
+      const fileInput = page.locator('input[type="file"]').first();
+      await fileInput.setInputFiles(localFiles);
+      await humanDelay(page, 3000, 4800);
+
+      for (let step = 0; step < 2; step++) {
+        const nextBtn = page
+          .locator('div[role="button"]:has-text("Next"), button:has-text("Next"), div[role="button"]:has-text("Далее"), button:has-text("Далее")')
+          .first();
+        if (await nextBtn.isVisible().catch(() => false)) {
+          await nextBtn.click();
+          await humanDelay(page, 1600, 2800);
+        }
+      }
+
+      const captionBox = page.locator('[aria-label*="caption"], [aria-label*="подпись"], [contenteditable="true"]').first();
+      await humanType(page, captionBox, post.caption);
+
+      const shareBtn = page
+        .locator('div[role="button"]:has-text("Share"), button:has-text("Share"), div[role="button"]:has-text("Поделиться"), button:has-text("Поделиться")')
+        .first();
+      await humanDelay(page, 1000, 2000);
+      await shareBtn.click({ timeout: 10000 });
+      await humanDelay(page, 5800, 8200);
+
+      const postBody = await page.locator("body").innerText().catch(() => "");
+      const postChallenge = looksLikeRestrictionOrChallenge(page.url(), postBody);
+      if (postChallenge) {
+        notifyAuthIssue("instagram", postChallenge, true);
+        return { ok: false, authRequired: true, message: postChallenge };
+      }
+
+      store.addLog(`[instagram] Опубликовано: «${post.title}»`, "info");
+      return { ok: true, publishedUrl: page.url() };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      store.addLog(`[${post.platform}] Ошибка публикации «${post.title}»: ${msg}`, "error");
+      return { ok: false, message: msg };
+    } finally {
+      for (const f of tempFiles) {
+        fs.rmSync(f, { force: true });
+      }
+      if (context) await context.close().catch(() => {});
+      busy = false;
+    }
+  }
+
+  async function syncStats() {
+    if (busy) return { ok: false, message: "Playwright сейчас занят" };
+    const state = store.readState();
+
+    // Enforce cooldown to prevent aggressive scraping
+    if (state.settings.lastStatsSync) {
+      const elapsed = Date.now() - new Date(state.settings.lastStatsSync).getTime();
+      if (!Number.isNaN(elapsed) && elapsed < STATS_SYNC_COOLDOWN_MS) {
+        const waitMin = Math.ceil((STATS_SYNC_COOLDOWN_MS - elapsed) / 60000);
+        const msg = `Защита аккаунта: статистику можно обновлять раз в час (осталось ~${waitMin} мин.).`;
+        store.addLog(msg, "warn");
+        return { ok: false, rateLimited: true, message: msg };
+      }
+    }
+
+    const targets = state.posts
+      .filter((p) => p.status === "published" && p.publishedUrl)
+      .sort((a, b) => (b.publishedAt || "").localeCompare(a.publishedAt || ""))
+      .slice(0, MAX_STATS_POSTS_PER_RUN);
+
+    if (targets.length === 0) {
+      store.addLog("Сбор статистики: пока нет опубликованных постов со ссылками.");
+      state.settings.lastStatsSync = new Date().toISOString();
+      store.writeState(state);
+      return { ok: true, updated: 0 };
+    }
+
+    busy = true;
+    let updated = 0;
+    let context = null;
+    try {
+      for (const platform of ["threads", "instagram"]) {
+        const list = targets.filter((p) => p.platform === platform);
+        if (list.length === 0) continue;
+
+        context = await launchContext(platform);
+        const page = context.pages()[0] || (await context.newPage());
+        for (const post of list) {
+          try {
+            await page.goto(post.publishedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+            await humanDelay(page, 4000, 7500);
+            const text = await page.locator("body").innerText().catch(() => "");
+
+            const challenge = looksLikeRestrictionOrChallenge(page.url(), text);
+            if (challenge) {
+              notifyAuthIssue(platform, challenge, true);
+              break;
+            }
+            if (looksLikeAuthPage(page.url(), text)) {
+              notifyAuthIssue(platform, "Сессия сброшена при сборе статистики", true);
+              break;
+            }
+            const viewMatch = text.match(/([\d\s.,]+[KMтыс]?)\s*(?:views|просмотр)/i);
+            const likeMatch = text.match(/([\d\s.,]+[KMтыс]?)\s*(?:likes|отметок «Нравится»|нравится)/i);
+            const current = store.readState();
+            const target = current.posts.find((x) => x.id === post.id);
+            if (target) {
+              if (viewMatch) target.metrics.views = parseCompactNumber(viewMatch[1]);
+              if (likeMatch) target.metrics.likes = parseCompactNumber(likeMatch[1]);
+              target.metrics.updatedAt = new Date().toISOString();
+              store.writeState(current);
+              updated++;
+            }
+          } catch {
+            // Skip single failed post
+          }
+        }
+        await context.close().catch(() => {});
+        context = null;
+      }
+
+      const finalState = store.readState();
+      finalState.settings.lastStatsSync = new Date().toISOString();
+      store.writeState(finalState);
+      store.addLog(`Статистика обновлена (${updated} публикаций).`);
+      return { ok: true, updated };
+    } finally {
+      if (context) await context.close().catch(() => {});
+      busy = false;
+    }
+  }
+
+  return {
+    openManualLogin,
+    checkSession,
+    publishPost,
+    syncStats,
+    isBusy: () => busy,
+  };
+}

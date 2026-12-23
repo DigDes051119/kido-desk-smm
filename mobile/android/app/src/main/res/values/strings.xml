@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Kido Desk SMM Studio</string>
+    <string name="title_activity_main">Kido Desk SMM Studio</string>
+    <string name="package_name">kg.kidodesk.smmstudio</string>
+    <string name="custom_url_scheme">kg.kidodesk.smmstudio</string>
+</resources>

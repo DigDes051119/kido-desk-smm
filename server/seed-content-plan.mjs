@@ -49,7 +49,7 @@ export function generateSeedContentPlan(baseDateStr = "2026-12-24") {
       audience: "parents",
       rubric: "Карта воздуха",
       webImage:
-        "https://images.unsplash.com/photo-1519681393784-d120267933ba?w=1080&q=80",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Bishkek.jpg?width=1080",
     },
     {
       dayOffset: 2,
@@ -79,7 +79,7 @@ export function generateSeedContentPlan(baseDateStr = "2026-12-24") {
       audience: "parents",
       rubric: "Боли Бишкека",
       webImage:
-        "https://images.unsplash.com/photo-1519689680058-324335c77eba?w=1080&q=80",
+        "https://images.unsplash.com/photo-1515488042361-ee00e0ddd4e4?w=1080&q=80",
     },
     {
       dayOffset: 4,
@@ -109,7 +109,7 @@ export function generateSeedContentPlan(baseDateStr = "2026-12-24") {
       audience: "parents",
       rubric: "Боли Бишкека",
       webImage:
-        "https://images.unsplash.com/photo-1591088398332-8a7791972843?w=1080&q=80",
+        "https://images.unsplash.com/photo-1512941937669-90a1b58e7e9c?w=1080&q=80",
     },
     {
       dayOffset: 6,
@@ -265,7 +265,7 @@ export function generateSeedContentPlan(baseDateStr = "2026-12-24") {
       audience: "parents",
       rubric: "Услуги",
       webImage:
-        "https://images.unsplash.com/photo-1503454537195-1dcabb73ffb9?w=1080&q=80",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Bishkek_City.jpg?width=1080",
     },
     {
       dayOffset: 16,
@@ -341,7 +341,7 @@ export function generateSeedContentPlan(baseDateStr = "2026-12-24") {
       audience: "parents",
       rubric: "Вовлечение",
       webImage:
-        "https://images.unsplash.com/photo-1503454537195-1dcabb73ffb9?w=1080&q=80",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Bishkek_City.jpg?width=1080",
     },
 
     // ==================== НЕДЕЛЯ 4 (14–20 янв) ====================

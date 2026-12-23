@@ -13,8 +13,8 @@
   --ink-secondary: #68707e;
   --ink-muted: #8890a0;
 
-  --accent-yellow: #f7da8c;
-  --accent-yellow-hover: #f3d073;
+  --accent-yellow: #007de4;
+  --accent-yellow-hover: #006bc4;
 
   --status-green: #22c55e;
   --status-blue: #2563eb;
@@ -370,7 +370,7 @@ select {
   align-items: center;
   justify-content: center;
   background: var(--accent-yellow);
-  color: var(--ink-primary);
+  color: #ffffff;
 }
 
 .m3-sidebar-footer {
@@ -446,8 +446,8 @@ select {
   width: 42px;
   height: 42px;
   background: var(--accent-yellow);
-  color: var(--ink-primary);
-  box-shadow: 0 6px 16px rgba(17, 19, 24, 0.16);
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(0, 125, 228, 0.28);
 }
 
 .circle-icon-btn.is-yellow:hover {
@@ -558,7 +558,7 @@ select {
 
 .filter-pill.is-add {
   background: var(--accent-yellow);
-  color: var(--ink-primary);
+  color: #ffffff;
   font-weight: 600;
   padding: 0 16px 0 12px;
 }
@@ -790,14 +790,14 @@ select {
   border-radius: 999px;
   border: none;
   background: var(--accent-yellow);
-  color: var(--ink-primary);
+  color: #ffffff;
   font-size: 13px;
   font-weight: 650;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
-  box-shadow: 0 6px 16px rgba(17, 19, 24, 0.14);
+  box-shadow: 0 6px 16px rgba(0, 125, 228, 0.28);
   transition: background 0.14s ease, transform 0.14s ease;
 }
 
@@ -810,8 +810,8 @@ select {
   width: 24px;
   height: 24px;
   border-radius: 999px;
-  background: var(--ink-primary);
-  color: #ffffff;
+  background: #ffffff;
+  color: var(--accent-yellow);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -860,7 +860,7 @@ select {
 
 .m3-btn-yellow {
   background: var(--accent-yellow);
-  color: var(--ink-primary);
+  color: #ffffff;
   font-weight: 650;
 }
 
@@ -966,8 +966,8 @@ select {
 }
 
 .m3-chip-tertiary {
-  background: var(--accent-yellow);
-  color: var(--ink-primary);
+  background: rgba(0, 125, 228, 0.14);
+  color: #006bc4;
 }
 
 /* Status Dot */
@@ -1502,12 +1502,13 @@ select {
     border-radius: 999px;
     border: none;
     background: var(--accent-yellow);
-    color: var(--ink-primary);
+    color: #ffffff;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
     cursor: pointer;
+    box-shadow: 0 6px 14px rgba(0, 125, 228, 0.28);
     transition: transform 0.12s ease, background 0.14s ease;
   }
 

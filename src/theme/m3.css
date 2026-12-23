@@ -200,7 +200,7 @@ select {
   width: 8px;
   height: 8px;
   border-radius: 999px;
-  background: var(--ink-primary);
+  background: #007de4;
 }
 
 .desktop-win-controls {
@@ -293,7 +293,7 @@ select {
   width: 38px;
   height: 38px;
   border-radius: 999px;
-  background: var(--ink-primary);
+  background: #007de4;
   color: #ffffff;
   display: inline-flex;
   align-items: center;
@@ -353,8 +353,8 @@ select {
 }
 
 .m3-nav-item.active {
-  background: var(--ink-primary);
-  color: #ffffff;
+  background: #e5f2ff;
+  color: #007de4;
   font-weight: 600;
 }
 
@@ -428,12 +428,12 @@ select {
 }
 
 .circle-icon-btn.is-dark {
-  background: var(--ink-primary);
+  background: #007de4;
   color: #ffffff;
 }
 
 .circle-icon-btn.is-dark:hover {
-  background: #232732;
+  background: #006bc4;
 }
 
 .circle-icon-btn.is-white {
@@ -551,9 +551,9 @@ select {
 }
 
 .filter-pill.active {
-  background: var(--ink-primary);
-  color: #ffffff;
-  font-weight: 600;
+  background: #e5f2ff;
+  color: #007de4;
+  font-weight: 650;
 }
 
 .filter-pill.is-add {
@@ -734,8 +734,9 @@ select {
 }
 
 .editorial-card-tag.is-urgent {
-  background: #fef3c7;
-  color: #92400e;
+  background: #e5f2ff;
+  color: #007de4;
+  font-weight: 600;
 }
 
 .editorial-card-media {
@@ -850,12 +851,12 @@ select {
 }
 
 .m3-btn-filled {
-  background: var(--ink-primary);
+  background: #007de4;
   color: #ffffff;
 }
 
 .m3-btn-filled:hover:not(:disabled) {
-  background: #232732;
+  background: #006bc4;
 }
 
 .m3-btn-yellow {
@@ -941,8 +942,8 @@ select {
 }
 
 .m3-chip-primary {
-  background: #111318;
-  color: #ffffff;
+  background: #e5f2ff;
+  color: #007de4;
 }
 
 .m3-chip-secondary {
@@ -1050,7 +1051,7 @@ select {
 .m3-input:focus,
 .m3-textarea:focus,
 .m3-select:focus {
-  border-color: var(--ink-primary);
+  border-color: #007de4;
   background: #ffffff;
 }
 
@@ -1487,8 +1488,8 @@ select {
   }
 
   .m3-bottom-nav-item.active {
-    background: var(--bg-pill-card);
-    color: var(--ink-primary);
+    background: #e5f2ff;
+    color: #007de4;
     padding: 0 16px 0 13px;
   }
 

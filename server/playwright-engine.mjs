@@ -35,6 +35,10 @@ async function humanType(page, locator, text) {
   await humanDelay(page, 500, 1100);
 }
 
+function stripAnsi(str) {
+  return String(str || "").replace(/\u001b\[[0-9;]*m/g, "");
+}
+
 function isThreadsUrl(url) {
   const u = (url || "").toLowerCase();
   return u.includes("threads.com") || u.includes("threads.net");
@@ -278,7 +282,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       store.addLog(`[${platform}] Проверка сессии: вход активен.`);
       return { ok: true, status: "logged_in" };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = stripAnsi(err instanceof Error ? err.message : String(err));
       store.addLog(`[${platform}] Ошибка проверки сессии: ${msg}`, "error");
       return { ok: false, status: "error", message: msg };
     } finally {
@@ -349,23 +353,56 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       }
 
       if (post.platform === "threads") {
-        const composeBtn = page
-          .locator('button:has-text("New thread"), button:has-text("Новая ветка"), [aria-label*="Create"], [aria-label*="Создать"], div[role="button"]:has-text("Start a thread"), div[role="button"]:has-text("Начать ветку")')
-          .first();
-        await composeBtn.click({ timeout: 12000 });
-        await humanDelay(page, 1400, 2600);
+        // Open composer on modern threads.com (RU/EN) if editor is not already visible
+        const existingEditor = page.locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]').last();
+        const editorAlreadyOpen = await existingEditor.isVisible().catch(() => false);
+        if (!editorAlreadyOpen) {
+          const composeCandidates = [
+            page.locator('div[role="button"]:has-text("Что нового")').first(),
+            page.locator('div[role="button"]:has-text("What\'s new")').first(),
+            page.locator('span:has-text("Что нового")').first(),
+            page.locator('span:has-text("What\'s new")').first(),
+            page.locator('svg[aria-label="Создать"]').first(),
+            page.locator('svg[aria-label="Create"]').first(),
+            page.locator('[aria-label*="Создать"]').first(),
+            page.locator('[aria-label*="Create"]').first(),
+            page.locator('[aria-label*="Новая ветка"]').first(),
+            page.locator('[aria-label*="New thread"]').first(),
+            page.locator('button:has-text("Новая ветка")').first(),
+            page.locator('button:has-text("New thread")').first(),
+            page.locator('div[role="button"]:has-text("Начать ветку")').first(),
+            page.locator('div[role="button"]:has-text("Start a thread")').first(),
+          ];
+          let clicked = false;
+          for (const loc of composeCandidates) {
+            if (await loc.isVisible().catch(() => false)) {
+              await loc.click({ timeout: 8000 });
+              clicked = true;
+              break;
+            }
+          }
+          if (!clicked) {
+            // Wait briefly for the page UI to finish rendering and try one combined locator
+            const fallbackBtn = page
+              .locator('div[role="button"]:has-text("Что нового"), div[role="button"]:has-text("What\'s new"), svg[aria-label="Создать"], svg[aria-label="Create"], [aria-label*="Создать"], [aria-label*="Create"], button:has-text("Новая ветка"), button:has-text("New thread")')
+              .first();
+            await fallbackBtn.click({ timeout: 15000 });
+          }
+          await humanDelay(page, 1400, 2600);
+        }
 
-        const editor = page.locator('[contenteditable="true"]').first();
+        const editor = page.locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]').last();
+        await editor.waitFor({ state: "visible", timeout: 12000 });
         await humanType(page, editor, post.caption);
 
         if (localFiles.length > 0) {
-          const fileInput = page.locator('input[type="file"]').first();
+          const fileInput = page.locator('[role="dialog"] input[type="file"], input[type="file"]').last();
           await fileInput.setInputFiles(localFiles);
           await humanDelay(page, 2800, 4600);
         }
 
         const postBtn = page
-          .locator('div[role="button"]:has-text("Post"), button:has-text("Post"), div[role="button"]:has-text("Опубликовать"), button:has-text("Опубликовать")')
+          .locator('[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), [role="dialog"] button:has-text("Опубликовать"), [role="dialog"] button:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post")')
           .last();
         await humanDelay(page, 900, 1700);
         await postBtn.click({ timeout: 10000 });
@@ -430,7 +467,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       store.addLog(`[instagram] Опубликовано: «${post.title}»`, "info");
       return { ok: true, publishedUrl: page.url() };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = stripAnsi(err instanceof Error ? err.message : String(err));
       store.addLog(`[${post.platform}] Ошибка публикации «${post.title}»: ${msg}`, "error");
       return { ok: false, message: msg };
     } finally {

@@ -25,6 +25,8 @@ import { PlaywrightPanel } from "./components/PlaywrightPanel";
 import { NotificationsDrawer } from "./components/NotificationsDrawer";
 import { M3Button } from "./components/M3Components";
 
+declare const __APP_VERSION__: string;
+
 interface UpdateStatus {
   state: "checking" | "up-to-date" | "downloading" | "downloaded" | "error";
   version?: string;
@@ -163,7 +165,7 @@ export default function App() {
         <header className="desktop-titlebar">
           <div className="desktop-titlebar-brand">
             <span className="desktop-titlebar-dot" aria-hidden="true" />
-            <span>Kido Desk · SMM Studio</span>
+            <span>Kido Desk · SMM Studio v{__APP_VERSION__}</span>
           </div>
           <div className="desktop-win-controls">
             <button
@@ -203,7 +205,7 @@ export default function App() {
             </div>
             <div>
               <div className="m3-brand-title">Kido Desk</div>
-              <div className="m3-brand-sub">SMM Studio</div>
+              <div className="m3-brand-sub">SMM Studio · v{__APP_VERSION__}</div>
             </div>
           </div>
 
@@ -264,7 +266,7 @@ export default function App() {
             <div className="circle-icon-btn is-dark" style={{ width: 38, height: 38, cursor: "default" }} aria-hidden="true">
               <Layers size={17} strokeWidth={2.2} />
             </div>
-            <span className="mobile-topbar-loc">Kido Desk · Бишкек</span>
+            <span className="mobile-topbar-loc">Kido Desk · v{__APP_VERSION__}</span>
             <button
               type="button"
               className="circle-icon-btn"

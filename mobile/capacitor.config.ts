@@ -5,6 +5,7 @@ const config: CapacitorConfig = {
   appName: "Kido Desk SMM Studio",
   webDir: "../dist",
   server: {
+    url: "https://kido-desk-smm.vercel.app",
     cleartext: true,
     androidScheme: "https",
   },
@@ -14,7 +15,7 @@ const config: CapacitorConfig = {
   plugins: {
     LocalNotifications: {
       smallIcon: "ic_stat_icon",
-      iconColor: "#0061A4",
+      iconColor: "#111318",
     },
   },
 };

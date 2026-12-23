@@ -247,6 +247,8 @@ export default function App() {
                   ? "Проверяю…"
                   : updateInfo?.state === "up-to-date"
                   ? "Актуальная версия"
+                  : updateInfo?.state === "error"
+                  ? "Ошибка проверки"
                   : updateInfo?.state === "downloading"
                   ? `Загрузка ${updateInfo.percent ?? 0}%…`
                   : "Проверить обновления"}

@@ -15,8 +15,10 @@ let tray = null;
 let serverHandle = null;
 let isQuitting = false;
 let updateTimer = null;
+let lastUpdaterStatus = null;
 
 function sendUpdaterStatus(payload) {
+  lastUpdaterStatus = payload;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("updater:status", payload);
   }
@@ -197,6 +199,10 @@ if (!gotLock) {
   });
 
   ipcMain.on("updater:check", () => {
+    if (lastUpdaterStatus && lastUpdaterStatus.state === "downloaded") {
+      sendUpdaterStatus(lastUpdaterStatus);
+      return;
+    }
     if (app.isPackaged && autoUpdater) {
       sendUpdaterStatus({ state: "checking" });
       autoUpdater.checkForUpdates().catch((err) => {

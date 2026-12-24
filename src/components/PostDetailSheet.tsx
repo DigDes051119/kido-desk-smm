@@ -46,7 +46,7 @@ function formatReadableDate(iso: string): string {
 export function PostDetailSheet({
   post,
   isNew = false,
-  defaultPlatform = "instagram",
+  defaultPlatform = "threads",
   onClose,
   onUpdated,
   onAuthAlert,
@@ -357,8 +357,10 @@ export function PostDetailSheet({
                         else if (format === "thread") setFormat("post");
                       }}
                     >
-                      <option value="instagram">Instagram</option>
                       <option value="threads">Threads</option>
+                      {!isNew && platform === "instagram" && (
+                        <option value="instagram">Instagram</option>
+                      )}
                     </select>
                   </div>
 

@@ -93,7 +93,7 @@ export function PlaywrightPanel({
 
       {/* Sessions */}
       <div className="editorial-card-grid">
-        {(["instagram", "threads"] as Platform[]).map((p) => {
+        {(["threads"] as Platform[]).map((p) => {
           const info = pw?.[p];
           const label = p === "instagram" ? "Instagram" : "Threads";
           return (

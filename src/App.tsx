@@ -53,7 +53,7 @@ type NavSection = "instagram" | "threads" | "playwright";
 
 export default function App() {
   const isDesktop = Boolean(window.kidoDesktop?.isDesktop);
-  const [section, setSection] = useState<NavSection>("instagram");
+  const [section, setSection] = useState<NavSection>("threads");
   const [range, setRange] = useState<"week" | "month">("week");
   const [posts, setPosts] = useState<PostCard[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
@@ -90,7 +90,7 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const targetPlatform: Platform = section === "threads" ? "threads" : "instagram";
+      const targetPlatform: Platform = "threads";
       const [postsRes, analyticsRes, notifRes, pwRes] = await Promise.all([
         api.listPosts(targetPlatform, range),
         api.getAnalytics(),
@@ -143,7 +143,6 @@ export default function App() {
   const authAlerts = activeNotifs.filter((n) => n.type === "auth_required");
 
   const navItems: Array<{ id: NavSection; label: string; Icon: typeof Instagram; badge?: number }> = [
-    { id: "instagram", label: "Instagram", Icon: Instagram },
     { id: "threads", label: "Threads", Icon: AtSign },
     {
       id: "playwright",
@@ -256,7 +255,7 @@ export default function App() {
             )}
             Бишкек · Kido Desk
             <br />
-            Пост за 3 дн. · Reels за 4 дн.
+            Threads · напоминание за 3 дн.
           </div>
         </aside>
 
@@ -367,7 +366,7 @@ export default function App() {
           <PostDetailSheet
             post={selectedPost}
             isNew={creatingNew}
-            defaultPlatform={section === "threads" ? "threads" : "instagram"}
+            defaultPlatform="threads"
             onClose={() => {
               setSelectedPost(null);
               setCreatingNew(false);

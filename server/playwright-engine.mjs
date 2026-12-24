@@ -510,7 +510,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
     let updated = 0;
     let context = null;
     try {
-      for (const platform of ["threads", "instagram"]) {
+      for (const platform of ["threads"]) {
         const list = targets.filter((p) => p.platform === platform);
         if (list.length === 0) continue;
 

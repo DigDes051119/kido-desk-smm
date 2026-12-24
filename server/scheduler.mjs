@@ -19,8 +19,9 @@ export function createScheduler(store, playwrightEngine, { onNotify } = {}) {
       const state = store.readState();
       const now = Date.now();
 
-      // 1. Advance reminders: 3 days for static posts & Threads, 4 days for Reels
+      // 1. Advance reminders: Threads only (3 days before publish; Instagram temporarily paused)
       for (const post of state.posts) {
+        if (post.platform !== "threads") continue;
         if (!["planned", "needs_media", "ready"].includes(post.status)) continue;
         const scheduledMs = new Date(post.scheduledAt).getTime();
         if (Number.isNaN(scheduledMs) || scheduledMs <= now) continue;
@@ -60,6 +61,7 @@ export function createScheduler(store, playwrightEngine, { onNotify } = {}) {
       if (state.settings.autoPublish && !playwrightEngine.isBusy()) {
         const due = state.posts.find(
           (p) =>
+            p.platform === "threads" &&
             p.status === "ready" &&
             new Date(p.scheduledAt).getTime() + postJitterMs(p.id) <= now
         );

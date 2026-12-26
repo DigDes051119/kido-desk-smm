@@ -1,6 +1,6 @@
 {
   "name": "kido-desk-smm-studio",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "author": "Kido Desk",
   "private": true,
   "description": "Standalone Desktop (.exe) & Android SMM studio for Kido Desk powered by Playwright, Material Design 3, and MCP",

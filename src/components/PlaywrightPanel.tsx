@@ -6,6 +6,7 @@ import {
   Smartphone,
   BellRing,
   RefreshCw,
+  Globe,
 } from "lucide-react";
 import { api, getApiBase, setApiBase } from "../api";
 import type { AnalyticsSummary, Platform, PlaywrightStatus } from "../types";
@@ -98,11 +99,16 @@ export function PlaywrightPanel({
           const label = p === "instagram" ? "Instagram" : "Threads";
           return (
             <div key={p} className="m3-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                 <strong style={{ fontSize: 18, letterSpacing: "-0.02em" }}>{label}</strong>
-                <M3Chip tone={sessionTone(info?.status || "unknown")}>
-                  {sessionLabel(info?.status || "unknown")}
-                </M3Chip>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <M3Chip tone={status?.browserOpen?.[p] ? "success" : "secondary"}>
+                    {status?.browserOpen?.[p] ? "Chrome открыт" : "Chrome закрыт"}
+                  </M3Chip>
+                  <M3Chip tone={sessionTone(info?.status || "unknown")}>
+                    {sessionLabel(info?.status || "unknown")}
+                  </M3Chip>
+                </div>
               </div>
               <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-secondary)", lineHeight: 1.45 }}>
                 {info?.message || "Войдите один раз вручную в открывшемся окне Chrome."}
@@ -113,6 +119,19 @@ export function PlaywrightPanel({
                 )}
               </p>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <M3Button
+                  variant="outlined"
+                  disabled={busy}
+                  onClick={() =>
+                    runAction(
+                      () => api.openBrowser(p),
+                      `Браузер Chrome для ${label} открыт и будет оставаться активным.`
+                    )
+                  }
+                >
+                  <Globe size={15} />
+                  Открыть Chrome
+                </M3Button>
                 <M3Button
                   variant="filled"
                   disabled={busy}

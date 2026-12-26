@@ -487,6 +487,12 @@ export const api = {
       }
     ),
 
+  openBrowser: (platform: Platform) =>
+    req<{ ok: boolean; open?: boolean; busy?: boolean }>("/api/playwright/open-browser", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ platform }),
+    }),
   startLogin: (platform: Platform) =>
     req<{ started: boolean }>("/api/playwright/login", {
       method: "POST",

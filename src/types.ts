@@ -86,6 +86,10 @@ export interface AnalyticsSummary {
 
 export interface PlaywrightStatus {
   busy: boolean;
+  browserOpen?: {
+    instagram: boolean;
+    threads: boolean;
+  };
   settings: {
     autoPublish: boolean;
     lastStatsSync: string | null;

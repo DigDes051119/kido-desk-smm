@@ -346,9 +346,25 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     const state = store.readState();
     res.json({
       busy: playwrightEngine.isBusy(),
+      browserOpen: {
+        instagram: playwrightEngine.isBrowserOpen("instagram"),
+        threads: playwrightEngine.isBrowserOpen("threads"),
+      },
       settings: state.settings,
       playwrightState: state.playwrightState,
     });
+  });
+
+  app.post("/api/playwright/open-browser", async (req, res) => {
+    const platform = req.body?.platform === "instagram" ? "instagram" : "threads";
+    try {
+      const result = await playwrightEngine.openBrowser(platform);
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      store.addLog(`[${platform}] Не удалось открыть Chrome: ${message}`, "error");
+      res.status(500).json({ ok: false, message });
+    }
   });
 
   function syncRuntime() {
@@ -419,6 +435,11 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     supabaseSync.pullState(store).catch(() => {});
   }
 
+  // Keep Threads Chrome window persistently open on startup
+  playwrightEngine.openBrowser("threads").catch((err) => {
+    store.addLog(`[threads] Не удалось автооткрыть Chrome: ${err.message}`, "warn");
+  });
+
   return {
     server,
     port,
@@ -426,6 +447,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     stop: () => {
       if (syncTimer) clearInterval(syncTimer);
       scheduler.stop();
+      playwrightEngine.closeAll().catch(() => {});
       server.close();
     },
   };

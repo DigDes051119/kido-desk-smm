@@ -67,6 +67,7 @@ async function downloadToTemp(url, targetDir) {
 
 export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
   let busy = false;
+  const contexts = new Map();
 
   function getProfileDir(platform) {
     const dir = path.join(store.profilesDir, platform);
@@ -86,6 +87,72 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       args: ["--disable-blink-features=AutomationControlled"],
       ignoreDefaultArgs: ["--enable-automation"],
     });
+  }
+
+  function isBrowserOpen(platform) {
+    const ctx = contexts.get(platform);
+    if (!ctx) return false;
+    try {
+      const b = ctx.browser();
+      if (b && !b.isConnected()) {
+        contexts.delete(platform);
+        return false;
+      }
+      ctx.pages();
+      return true;
+    } catch {
+      contexts.delete(platform);
+      return false;
+    }
+  }
+
+  async function ensureContext(platform) {
+    if (isBrowserOpen(platform)) {
+      return contexts.get(platform);
+    }
+    const ctx = await launchContext(platform);
+    ctx.on("close", () => {
+      if (contexts.get(platform) === ctx) {
+        contexts.delete(platform);
+      }
+    });
+    contexts.set(platform, ctx);
+    return ctx;
+  }
+
+  async function getActivePage(platform) {
+    const ctx = await ensureContext(platform);
+    const existing = ctx.pages().find((p) => !p.isClosed());
+    return existing || (await ctx.newPage());
+  }
+
+  async function openBrowser(platform = "threads") {
+    if (busy) {
+      return { ok: true, open: isBrowserOpen(platform), busy: true };
+    }
+    const page = await getActivePage(platform);
+    const targetUrl =
+      platform === "instagram"
+        ? "https://www.instagram.com/"
+        : "https://www.threads.com/";
+    const currentUrl = page.url() || "";
+    const isOnPlatform =
+      platform === "instagram"
+        ? currentUrl.includes("instagram.com")
+        : isThreadsUrl(currentUrl);
+    if (!isOnPlatform || currentUrl === "about:blank") {
+      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 30000 }).catch(() => {});
+    }
+    store.addLog(`[${platform}] Браузер Chrome открыт и поддерживается в активном состоянии.`);
+    return { ok: true, open: true };
+  }
+
+  async function closeAll() {
+    const list = Array.from(contexts.values());
+    contexts.clear();
+    for (const ctx of list) {
+      await ctx.close().catch(() => {});
+    }
   }
 
   function looksLikeAuthPage(url, bodyText = "") {
@@ -198,8 +265,8 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
           ? "https://www.instagram.com/accounts/login/"
           : "https://www.threads.com/login";
       store.addLog(`[${platform}] Открыто окно Chrome для ручного входа.`);
-      context = await launchContext(platform);
-      const page = context.pages()[0] || (await context.newPage());
+      context = await ensureContext(platform);
+      const page = await getActivePage(platform);
       await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 30000 }).catch(() => {});
 
       // Keep window open until user signs in or closes it (max 5 minutes)
@@ -236,9 +303,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
         return { ok: false, status: "unknown" };
       }
     } finally {
-      if (context) {
-        await context.close().catch(() => {});
-      }
+      // Keep Chrome persistently open between operations
       busy = false;
     }
   }
@@ -254,8 +319,8 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
         platform === "instagram"
           ? "https://www.instagram.com/"
           : "https://www.threads.com/";
-      context = await launchContext(platform);
-      const page = context.pages()[0] || (await context.newPage());
+      context = await ensureContext(platform);
+      const page = await getActivePage(platform);
       await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
       await humanDelay(page, 3000, 4600);
 
@@ -286,7 +351,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       store.addLog(`[${platform}] Ошибка проверки сессии: ${msg}`, "error");
       return { ok: false, status: "error", message: msg };
     } finally {
-      if (context) await context.close().catch(() => {});
+      // Keep Chrome persistently open between operations
       busy = false;
     }
   }
@@ -309,8 +374,8 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
 
     try {
       store.addLog(`[${post.platform}] Начало безопасной публикации: «${post.title}»`);
-      context = await launchContext(post.platform);
-      const page = context.pages()[0] || (await context.newPage());
+      context = await ensureContext(post.platform);
+      const page = await getActivePage(post.platform);
 
       const baseUrl =
         post.platform === "instagram"
@@ -474,7 +539,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       for (const f of tempFiles) {
         fs.rmSync(f, { force: true });
       }
-      if (context) await context.close().catch(() => {});
+      // Keep Chrome persistently open on home feed between publications
       busy = false;
     }
   }
@@ -514,8 +579,8 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
         const list = targets.filter((p) => p.platform === platform);
         if (list.length === 0) continue;
 
-        context = await launchContext(platform);
-        const page = context.pages()[0] || (await context.newPage());
+        context = await ensureContext(platform);
+        const page = await getActivePage(platform);
         for (const post of list) {
           try {
             await page.goto(post.publishedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
@@ -546,7 +611,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
             // Skip single failed post
           }
         }
-        await context.close().catch(() => {});
+        await page.goto("https://www.threads.com/", { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => {});
         context = null;
       }
 
@@ -556,7 +621,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       store.addLog(`Статистика обновлена (${updated} публикаций).`);
       return { ok: true, updated };
     } finally {
-      if (context) await context.close().catch(() => {});
+      // Keep Chrome persistently open between operations
       busy = false;
     }
   }
@@ -566,6 +631,9 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
     checkSession,
     publishPost,
     syncStats,
+    openBrowser,
+    isBrowserOpen,
+    closeAll,
     isBusy: () => busy,
   };
 }

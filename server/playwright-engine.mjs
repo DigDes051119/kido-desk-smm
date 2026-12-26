@@ -677,13 +677,14 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
 
     busy = true;
     let replied = 0;
+    let checked = 0;
     try {
       const page = await getActivePage("threads");
-      await page.goto("https://www.threads.com/activity/replies", {
+      await page.goto("https://www.threads.com/@kido_desk", {
         waitUntil: "domcontentloaded",
         timeout: 30000,
       });
-      await humanDelay(page, 3000, 4800);
+      await humanDelay(page, 3200, 4800);
 
       const cookies = await page.context().cookies();
       const hasSession = cookies.some((c) => c.name === "sessionid" && c.value.length > 5);
@@ -700,38 +701,152 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
         return { ok: false, authRequired: true, message: reason };
       }
 
-      const items = await page.evaluate(() => {
-        const results = [];
+      // 1. Collect @kido_desk's latest 3 posts directly from the profile page
+      const recentPostUrls = await page.evaluate(() => {
+        const links = Array.from(document.querySelectorAll('a[href*="/@kido_desk/post/"]'));
         const seen = new Set();
-        const links = Array.from(document.querySelectorAll('a[href*="/post/"]'));
+        const urls = [];
         for (const a of links) {
           const href = a.getAttribute("href") || "";
-          const match = href.match(/^(\/@([^\/]+)\/post\/[^\/?#]+)/);
-          if (!match) continue;
-          const postUrl = match[1];
-          const author = match[2];
-          if (author.toLowerCase() === "kido_desk") continue;
-          if (seen.has(postUrl)) continue;
-          seen.add(postUrl);
-
-          let container = a;
-          for (let k = 0; k < 10 && container.parentElement; k++) {
-            container = container.parentElement;
-            if (container.getAttribute("data-pressable-container") === "true") break;
-            if ((container.innerText || "").length > 35) break;
-          }
-          const rawText = String(container?.innerText || "").trim().slice(0, 600);
-          results.push({ postUrl, author, commentText: rawText });
-          if (results.length >= 10) break;
+          const m = href.match(/^(\/@kido_desk\/post\/[^\/?#]+)/i);
+          if (!m || seen.has(m[1])) continue;
+          seen.add(m[1]);
+          urls.push(m[1]);
+          if (urls.length >= 3) break;
         }
-        return results;
+        return urls;
       });
 
-      const candidates = items.filter((item) => {
-        if (!item.commentText || item.commentText.length < 1) return false;
+      // 2. Scan each post for real viewer comments strictly BEFORE "Связанные ветки" / "Related threads"
+      const discovered = [];
+      for (const parentPostUrl of recentPostUrls) {
+        if (store.countRepliesForPost(parentPostUrl) >= maxPerPost) {
+          continue;
+        }
+        try {
+          await page.goto(`https://www.threads.com${parentPostUrl}`, {
+            waitUntil: "domcontentloaded",
+            timeout: 30000,
+          });
+          await humanDelay(page, 3000, 4400);
+
+          const threadText = await page.locator("body").innerText().catch(() => "");
+          const innerChallenge = looksLikeRestrictionOrChallenge(page.url(), threadText);
+          if (innerChallenge) {
+            notifyAuthIssue("threads", innerChallenge, true);
+            break;
+          }
+
+          const threadItems = await page.evaluate(() => {
+            function findBoundaryEl() {
+              const all = Array.from(document.querySelectorAll("h1,h2,h3,span,div"));
+              for (const el of all) {
+                if (el.children.length > 0) continue;
+                const t = (el.textContent || "").trim();
+                if (t === "Связанные ветки" || t === "Related threads") {
+                  return el;
+                }
+              }
+              return null;
+            }
+
+            function cleanContainerText(raw, author) {
+              const lines = String(raw || "")
+                .split(/\r?\n/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const cleaned = [];
+              for (const line of lines) {
+                if (line.toLowerCase() === String(author || "").toLowerCase()) continue;
+                if (
+                  line === "Ветка" ||
+                  line === "Перевести" ||
+                  line === "Translate" ||
+                  line === "Автор" ||
+                  line === "Author"
+                ) {
+                  continue;
+                }
+                if (/^\d+\s*(мин|ч|дн|сек|нед|m|h|d|w)\.?$/i.test(line)) continue;
+                if (/^\d{1,2}\.\d{2}\.\d{4}$/.test(line)) continue;
+                if (/^\d[\d\s\u00a0]*просмотр/i.test(line)) continue;
+                if (/^\d+$/.test(line)) continue;
+                cleaned.push(line);
+              }
+              return cleaned.join("\n").trim().slice(0, 600);
+            }
+
+            const boundaryEl = findBoundaryEl();
+            const containers = Array.from(
+              document.querySelectorAll('[data-pressable-container="true"]')
+            );
+            const entries = [];
+            const seen = new Set();
+
+            for (const el of containers) {
+              if (
+                boundaryEl &&
+                (boundaryEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+              ) {
+                break;
+              }
+              const link = el.querySelector('a[href*="/post/"]');
+              if (!link) continue;
+              const href = link.getAttribute("href") || "";
+              const m = href.match(/^(\/@([^\/]+)\/post\/[^\/?#]+)/);
+              if (!m || seen.has(m[1])) continue;
+              seen.add(m[1]);
+              const postUrl = m[1];
+              const author = m[2];
+              const cleanText = cleanContainerText(el.innerText || "", author);
+              entries.push({ postUrl, author, cleanText });
+            }
+            return entries;
+          });
+
+          if (threadItems.length === 0) continue;
+          const parentPostText = threadItems[0]?.cleanText || "";
+
+          for (let idx = 1; idx < threadItems.length; idx++) {
+            const c = threadItems[idx];
+            if (!c.cleanText) continue;
+            if (c.author.toLowerCase() === "kido_desk") continue;
+            checked++;
+            const nextIsOwn =
+              idx + 1 < threadItems.length &&
+              threadItems[idx + 1].author.toLowerCase() === "kido_desk";
+            discovered.push({
+              postUrl: c.postUrl,
+              parentPostUrl,
+              parentPostText,
+              author: c.author,
+              commentText: c.cleanText,
+              alreadyFollowedByOwn: nextIsOwn,
+            });
+          }
+        } catch (err) {
+          const msg = stripAnsi(err instanceof Error ? err.message : String(err));
+          store.addLog(`[threads] Не удалось прочитать пост ${parentPostUrl}: ${msg}`, "warn");
+        }
+      }
+
+      const candidates = [];
+      for (const item of discovered) {
         const key = `${item.postUrl}::${item.author}`;
-        return !store.hasRepliedComment(key);
-      });
+        if (store.hasRepliedComment(key)) continue;
+        if (item.alreadyFollowedByOwn) {
+          store.recordRepliedComment({
+            id: key,
+            postUrl: item.postUrl,
+            parentPostUrl: item.parentPostUrl,
+            author: item.author,
+            commentText: item.commentText.slice(0, 240),
+            replyText: "(пропущено: уже отвечено ранее)",
+          });
+          continue;
+        }
+        candidates.push(item);
+      }
 
       const batchLimit = Math.min(maxToSend, hourlyLimit - sentLastHour);
       const targets = candidates.slice(0, batchLimit);
@@ -740,11 +855,27 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
         const item = targets[i];
         const key = `${item.postUrl}::${item.author}`;
         try {
+          if (store.countRepliesForPost(item.parentPostUrl) >= maxPerPost) {
+            store.recordRepliedComment({
+              id: key,
+              postUrl: item.postUrl,
+              parentPostUrl: item.parentPostUrl,
+              author: item.author,
+              commentText: item.commentText.slice(0, 240),
+              replyText: `(пропущено: лимит ${maxPerPost} ответов на пост)`,
+            });
+            store.addLog(
+              `[threads] Лимит ${maxPerPost} ответов под постом ${item.parentPostUrl} достигнут — @${item.author} пропущен.`,
+              "info"
+            );
+            continue;
+          }
+
           await page.goto(`https://www.threads.com${item.postUrl}`, {
             waitUntil: "domcontentloaded",
             timeout: 30000,
           });
-          await humanDelay(page, 2800, 4500);
+          await humanDelay(page, 2800, 4400);
 
           const postText = await page.locator("body").innerText().catch(() => "");
           const innerChallenge = looksLikeRestrictionOrChallenge(page.url(), postText);
@@ -753,40 +884,44 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
             break;
           }
 
-          // Determine the parent @kido_desk post to enforce the per-post AI reply cap
-          const parentPostUrl =
-            (await page.evaluate(() => {
-              const a = document.querySelector('a[href^="/@kido_desk/post/"]');
-              const href = a?.getAttribute("href") || "";
-              const m = href.match(/^(\/@kido_desk\/post\/[^\/?#]+)/i);
-              return m ? m[1] : null;
-            })) || item.postUrl;
-
-          if (store.countRepliesForPost(parentPostUrl) >= maxPerPost) {
-            store.recordRepliedComment({
-              id: key,
-              postUrl: item.postUrl,
-              parentPostUrl,
-              author: item.author,
-              commentText: item.commentText.slice(0, 240),
-              replyText: `(пропущено: лимит ${maxPerPost} ответов на пост)`,
-            });
-            store.addLog(
-              `[threads] Лимит ${maxPerPost} ответов под постом ${parentPostUrl} достигнут — @${item.author} пропущен.`,
-              "info"
+          // Verify before "Связанные ветки" whether @kido_desk already replied after this comment
+          const alreadyRepliedHere = await page.evaluate((targetUrl) => {
+            let boundaryEl = null;
+            for (const el of Array.from(document.querySelectorAll("h1,h2,h3,span,div"))) {
+              if (el.children.length > 0) continue;
+              const t = (el.textContent || "").trim();
+              if (t === "Связанные ветки" || t === "Related threads") {
+                boundaryEl = el;
+                break;
+              }
+            }
+            const containers = Array.from(
+              document.querySelectorAll('[data-pressable-container="true"]')
             );
-            continue;
-          }
+            let sawTarget = false;
+            for (const el of containers) {
+              if (
+                boundaryEl &&
+                (boundaryEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+              ) {
+                break;
+              }
+              if (el.querySelector(`a[href^="${targetUrl}"]`)) {
+                sawTarget = true;
+                continue;
+              }
+              if (sawTarget && el.querySelector('a[href^="/@kido_desk/post/"]')) {
+                return true;
+              }
+            }
+            return false;
+          }, item.postUrl);
 
-          // Skip if @kido_desk already appears below the commenter handle in the thread
-          const lowerPost = postText.toLowerCase();
-          const authorIdx = lowerPost.indexOf(item.author.toLowerCase());
-          const ownAfter = authorIdx >= 0 ? lowerPost.indexOf("kido_desk", authorIdx + item.author.length + 12) : -1;
-          if (ownAfter > 0 && ownAfter - authorIdx < 1200) {
+          if (alreadyRepliedHere) {
             store.recordRepliedComment({
               id: key,
               postUrl: item.postUrl,
-              parentPostUrl,
+              parentPostUrl: item.parentPostUrl,
               author: item.author,
               commentText: item.commentText.slice(0, 240),
               replyText: "(пропущено: уже отвечено ранее)",
@@ -796,7 +931,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
 
           const freshSettings = store.readState().settings;
           const gen = await generateCommentReply({
-            postText: postText.slice(0, 900),
+            postText: item.parentPostText,
             commentAuthor: item.author,
             commentText: item.commentText,
             settings: freshSettings,
@@ -806,19 +941,16 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
             continue;
           }
 
-          const editorAlreadyOpen = await page
-            .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
-            .last()
-            .isVisible()
-            .catch(() => false);
-
-          if (!editorAlreadyOpen) {
-            const replyBtn = page
-              .locator('svg[aria-label="Ответить"], svg[aria-label="Reply"], [aria-label="Ответить"], [aria-label="Reply"]')
-              .first();
-            await replyBtn.click({ timeout: 10000 });
-            await humanDelay(page, 1200, 2200);
-          }
+          const commentCard = page
+            .locator(`[data-pressable-container="true"]:has(a[href^="${item.postUrl}"])`)
+            .first();
+          const replyBtn = commentCard
+            .locator(
+              'div[role="button"]:has-text("Комментировать"), div[role="button"]:has-text("Ответить"), div[role="button"]:has-text("Reply"), div[role="button"]:has-text("Comment"), [aria-label="Комментировать"], [aria-label="Ответить"], [aria-label="Reply"]'
+            )
+            .first();
+          await replyBtn.click({ timeout: 10000 });
+          await humanDelay(page, 1300, 2300);
 
           const editor = page
             .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
@@ -827,11 +959,13 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
           await humanType(page, editor, gen.reply);
 
           const postBtn = page
-            .locator('[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), [role="dialog"] button:has-text("Опубликовать"), [role="dialog"] button:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post")')
+            .locator(
+              '[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), [role="dialog"] button:has-text("Опубликовать"), [role="dialog"] button:has-text("Post")'
+            )
             .last();
           await humanDelay(page, 900, 1700);
           await postBtn.click({ timeout: 10000 });
-          await humanDelay(page, 3800, 6200);
+          await humanDelay(page, 4000, 6200);
 
           const afterText = await page.locator("body").innerText().catch(() => "");
           const afterChallenge = looksLikeRestrictionOrChallenge(page.url(), afterText);
@@ -843,7 +977,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
           store.recordRepliedComment({
             id: key,
             postUrl: item.postUrl,
-            parentPostUrl,
+            parentPostUrl: item.parentPostUrl,
             author: item.author,
             commentText: item.commentText.slice(0, 240),
             replyText: gen.reply,
@@ -852,7 +986,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
           replied++;
 
           if (i < targets.length - 1) {
-            await humanDelay(page, 18000, 32000);
+            await humanDelay(page, 12000, 20000);
           }
         } catch (err) {
           const msg = stripAnsi(err instanceof Error ? err.message : String(err));
@@ -867,9 +1001,9 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       finalState.settings.lastCommentCheck = new Date().toISOString();
       store.writeState(finalState);
       if (replied === 0 && targets.length === 0) {
-        store.addLog("[threads] Проверка комментариев: новых ответов не найдено.");
+        store.addLog(`[threads] Проверка комментариев: проверено ${checked}, новых без ответа не найдено.`);
       }
-      return { ok: true, replied, checked: items.length };
+      return { ok: true, replied, checked };
     } catch (err) {
       const msg = stripAnsi(err instanceof Error ? err.message : String(err));
       store.addLog(`[threads] Ошибка проверки комментариев: ${msg}`, "error");

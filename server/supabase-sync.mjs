@@ -296,10 +296,37 @@ export function createSupabaseSync() {
       }
       if (rtRes.data) {
         if (rtRes.data.settings) {
-          local.settings = { ...local.settings, ...rtRes.data.settings };
+          const remoteSettings = { ...rtRes.data.settings };
+          delete remoteSettings.deepseekApiKey;
+          const localKey = local.settings.deepseekApiKey || "";
+          const newerIso = (a, b) => {
+            const ta = a ? new Date(a).getTime() : 0;
+            const tb = b ? new Date(b).getTime() : 0;
+            return ta >= tb ? a : b;
+          };
+          local.settings = {
+            ...local.settings,
+            ...remoteSettings,
+            deepseekApiKey: localKey,
+            lastCommentCheck: newerIso(
+              local.settings.lastCommentCheck,
+              remoteSettings.lastCommentCheck
+            ),
+            lastStatsSync: newerIso(
+              local.settings.lastStatsSync,
+              remoteSettings.lastStatsSync
+            ),
+          };
         }
         if (rtRes.data.playwright_state) {
           const remotePw = rtRes.data.playwright_state;
+          if (
+            Array.isArray(remotePw.repliedComments) &&
+            remotePw.repliedComments.length > 0 &&
+            (!Array.isArray(local.repliedComments) || local.repliedComments.length === 0)
+          ) {
+            local.repliedComments = remotePw.repliedComments;
+          }
           let localIsNewer = false;
 
           for (const platform of ["instagram", "threads"]) {

@@ -1,6 +1,6 @@
 {
   "name": "kido-desk-smm-studio",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "author": "Kido Desk",
   "private": true,
   "description": "Standalone Desktop (.exe) & Android SMM studio for Kido Desk powered by Playwright, Material Design 3, and MCP",
@@ -60,6 +60,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "artifactName": "Kido-Desk-SMM-Studio-Setup-${version}.${ext}",
       "installerIcon": "desktop/icon.ico",
       "uninstallerIcon": "desktop/icon.ico",
       "installerHeaderIcon": "desktop/icon.ico"

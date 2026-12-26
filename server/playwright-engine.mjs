@@ -69,6 +69,8 @@ async function downloadToTemp(url, targetDir) {
 export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
   let busy = false;
   const contexts = new Map();
+  const publishedIdsInMemory = new Set();
+  const lastPublishedMsByPlatform = new Map();
 
   function getProfileDir(platform) {
     const dir = path.join(store.profilesDir, platform);
@@ -247,8 +249,11 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
     const recent = state.posts
       .filter((p) => p.platform === platform && p.status === "published" && p.publishedAt)
       .map((p) => new Date(p.publishedAt).getTime())
-      .filter((ts) => !Number.isNaN(ts))
-      .sort((a, b) => b - a);
+      .filter((ts) => !Number.isNaN(ts));
+
+    const memLast = lastPublishedMsByPlatform.get(platform);
+    if (memLast) recent.push(memLast);
+    recent.sort((a, b) => b - a);
 
     if (recent.length > 0 && now - recent[0] < MIN_POST_COOLDOWN_MS) {
       const waitMin = Math.ceil((MIN_POST_COOLDOWN_MS - (now - recent[0])) / 60000);
@@ -370,6 +375,14 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       return { ok: false, message: "Playwright сейчас занят другой операцией" };
     }
 
+    if (publishedIdsInMemory.has(post.id)) {
+      return {
+        ok: false,
+        rateLimited: true,
+        message: "Пост уже опубликован в этой сессии (защита от дубля).",
+      };
+    }
+
     // Hard safety rate limits checked BEFORE launching Chrome
     const limitError = checkPublishRateLimits(post.platform);
     if (limitError) {
@@ -489,6 +502,8 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
           return { ok: false, authRequired: true, message: postChallenge };
         }
 
+        publishedIdsInMemory.add(post.id);
+        lastPublishedMsByPlatform.set("threads", Date.now());
         store.addLog(`[threads] Опубликовано: «${post.title}»`, "info");
         return { ok: true, publishedUrl: page.url() };
       }
@@ -538,6 +553,8 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
         return { ok: false, authRequired: true, message: postChallenge };
       }
 
+      publishedIdsInMemory.add(post.id);
+      lastPublishedMsByPlatform.set("instagram", Date.now());
       store.addLog(`[instagram] Опубликовано: «${post.title}»`, "info");
       return { ok: true, publishedUrl: page.url() };
     } catch (err) {
@@ -643,6 +660,8 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
     const state = store.readState();
     const { apiKey } = resolveDeepseekConfig(state.settings);
     if (!apiKey) {
+      state.settings.lastCommentCheck = new Date().toISOString();
+      store.writeState(state);
       store.addLog("[threads] Автоответ пропущен: не задан DeepSeek API ключ.", "warn");
       return { ok: false, message: "Не задан DeepSeek API ключ" };
     }

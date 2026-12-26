@@ -8,7 +8,7 @@ function postJitterMs(postId) {
   return minutes * 60 * 1000;
 }
 
-export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeChanged } = {}) {
+export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeChanged, onPostUpdated } = {}) {
   let timer = null;
   let running = false;
 
@@ -87,6 +87,8 @@ export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeCh
               target.updatedAt = new Date().toISOString();
             }
             store.writeState(fresh);
+            await onPostUpdated?.(target);
+            onRuntimeChanged?.();
           }
         }
       }

@@ -279,7 +279,17 @@ export function createSupabaseSync() {
       }
 
       if (remotePosts.length > 0) {
-        local.posts = remotePosts.map(rowToPost);
+        const localById = new Map((local.posts || []).map((p) => [p.id, p]));
+        local.posts = remotePosts.map((row) => {
+          const remotePost = rowToPost(row);
+          const localPost = localById.get(remotePost.id);
+          // Never let a stale remote pull overwrite a locally published post
+          if (localPost && localPost.status === "published" && remotePost.status !== "published") {
+            pushPost(localPost).catch(() => {});
+            return localPost;
+          }
+          return remotePost;
+        });
       }
       if (remoteNotifs.length > 0) {
         local.notifications = remoteNotifs.map(rowToNotif);

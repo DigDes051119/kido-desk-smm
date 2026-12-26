@@ -57,6 +57,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   const scheduler = createScheduler(store, playwrightEngine, {
     onNotify: notifyWithSync,
     onRuntimeChanged: syncRuntime,
+    onPostUpdated: (post) => supabaseSync.pushPost(post),
   });
 
   const app = express();

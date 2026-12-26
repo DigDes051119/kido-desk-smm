@@ -93,6 +93,7 @@ if (!gotLock) {
     const n = new Notification({
       title: notif.title || "Kido Desk SMM Studio",
       body: notif.body || "",
+      icon: path.join(__dirname, "icon.png"),
       urgency: notif.priority === "high" ? "critical" : "normal",
     });
     n.on("click", () => {
@@ -112,6 +113,7 @@ if (!gotLock) {
       minWidth: 400,
       minHeight: 680,
       title: "Kido Desk SMM Studio",
+      icon: path.join(__dirname, "icon.ico"),
       backgroundColor: "#CED6E2",
       frame: false,
       autoHideMenuBar: true,
@@ -141,9 +143,7 @@ if (!gotLock) {
   }
 
   function createTray() {
-    const icon = nativeImage.createFromDataURL(
-      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAKklEQVR42mNgGGhg2sM0/D8jI6OGBgZGDQ3/GVkYmP4zMjIyMDAwAAB22AQF5u4n1AAAAABJRU5ErkJggg=="
-    );
+    const icon = nativeImage.createFromPath(path.join(__dirname, "tray-icon.png"));
     tray = new Tray(icon);
     tray.setToolTip("Kido Desk SMM Studio");
     const contextMenu = Menu.buildFromTemplate([

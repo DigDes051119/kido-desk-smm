@@ -5,7 +5,6 @@ import {
   Bot,
   AlertTriangle,
   Bell,
-  Layers,
   Plus,
   Minus,
   Square,
@@ -163,7 +162,7 @@ export default function App() {
       {isDesktop && (
         <header className="desktop-titlebar">
           <div className="desktop-titlebar-brand">
-            <span className="desktop-titlebar-dot" aria-hidden="true" />
+            <img src="/icon.svg" alt="" className="desktop-titlebar-logo" aria-hidden="true" />
             <span>Kido Desk · SMM Studio v{__APP_VERSION__}</span>
           </div>
           <div className="desktop-win-controls">
@@ -200,7 +199,7 @@ export default function App() {
         <aside className="m3-nav-drawer">
           <div className="m3-brand">
             <div className="m3-brand-mark" aria-hidden="true">
-              <Layers size={18} strokeWidth={2.2} />
+              <img src="/icon.svg" alt="Kido Desk" className="brand-logo-img" />
             </div>
             <div>
               <div className="m3-brand-title">Kido Desk</div>
@@ -264,9 +263,7 @@ export default function App() {
           <main className="m3-main">
           {/* Mobile Top Header Bar */}
           <div className="mobile-topbar">
-            <div className="circle-icon-btn is-dark" style={{ width: 38, height: 38, cursor: "default" }} aria-hidden="true">
-              <Layers size={17} strokeWidth={2.2} />
-            </div>
+            <img src="/icon.svg" alt="Kido Desk" className="mobile-topbar-logo" />
             <span className="mobile-topbar-loc">Kido Desk · v{__APP_VERSION__}</span>
             <button
               type="button"

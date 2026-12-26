@@ -763,7 +763,15 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
                   line === "Перевести" ||
                   line === "Translate" ||
                   line === "Автор" ||
-                  line === "Author"
+                  line === "Author" ||
+                  line === "Ответов пока нет" ||
+                  line === "No replies yet" ||
+                  line === "Подписаться" ||
+                  line === "Follow" ||
+                  line === "Ответ" ||
+                  line === "Reply" ||
+                  line.startsWith("Ответьте ") ||
+                  line.startsWith("Reply to ")
                 ) {
                   continue;
                 }
@@ -941,16 +949,23 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
             continue;
           }
 
-          const commentCard = page
-            .locator(`[data-pressable-container="true"]:has(a[href^="${item.postUrl}"])`)
-            .first();
-          const replyBtn = commentCard
-            .locator(
-              'div[role="button"]:has-text("Комментировать"), div[role="button"]:has-text("Ответить"), div[role="button"]:has-text("Reply"), div[role="button"]:has-text("Comment"), [aria-label="Комментировать"], [aria-label="Ответить"], [aria-label="Reply"]'
-            )
-            .first();
-          await replyBtn.click({ timeout: 10000 });
-          await humanDelay(page, 1300, 2300);
+          const inlineEditor = page
+            .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
+            .last();
+          const hasVisibleEditor = await inlineEditor.isVisible().catch(() => false);
+
+          if (!hasVisibleEditor) {
+            const commentCard = page
+              .locator(`[data-pressable-container="true"]:has(a[href^="${item.postUrl}"])`)
+              .first();
+            const replyBtn = commentCard
+              .locator(
+                'div[role="button"]:has(title:text-is("Ответ")), div[role="button"]:has(title:text-is("Reply")), div[role="button"]:has-text("Ответ"), div[role="button"]:has-text("Ответить"), div[role="button"]:has-text("Комментировать"), div[role="button"]:has-text("Reply"), [aria-label="Ответ"], [aria-label="Ответить"], [aria-label="Комментировать"], [aria-label="Reply"]'
+              )
+              .first();
+            await replyBtn.click({ timeout: 10000 });
+            await humanDelay(page, 1300, 2300);
+          }
 
           const editor = page
             .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
@@ -960,7 +975,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
 
           const postBtn = page
             .locator(
-              '[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), [role="dialog"] button:has-text("Опубликовать"), [role="dialog"] button:has-text("Post")'
+              '[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post"), button:has-text("Опубликовать"), button:has-text("Post")'
             )
             .last();
           await humanDelay(page, 900, 1700);

@@ -5,6 +5,7 @@ import {
   Bot,
   AlertTriangle,
   Bell,
+  MessageSquareText,
   Plus,
   Minus,
   Square,
@@ -21,6 +22,7 @@ import type {
 import { CalendarBoard } from "./components/CalendarBoard";
 import { PostDetailSheet } from "./components/PostDetailSheet";
 import { PlaywrightPanel } from "./components/PlaywrightPanel";
+import { CommentsPanel } from "./components/CommentsPanel";
 import { NotificationsDrawer } from "./components/NotificationsDrawer";
 import { M3Button } from "./components/M3Components";
 
@@ -48,7 +50,7 @@ declare global {
   }
 }
 
-type NavSection = "instagram" | "threads" | "playwright";
+type NavSection = "instagram" | "threads" | "comments" | "playwright";
 
 export default function App() {
   const isDesktop = Boolean(window.kidoDesktop?.isDesktop);
@@ -143,6 +145,7 @@ export default function App() {
 
   const navItems: Array<{ id: NavSection; label: string; Icon: typeof Instagram; badge?: number }> = [
     { id: "threads", label: "Threads", Icon: AtSign },
+    { id: "comments", label: "Комменты", Icon: MessageSquareText },
     {
       id: "playwright",
       label: "Playwright",
@@ -313,6 +316,8 @@ export default function App() {
               analytics={analytics}
               onRefresh={loadAll}
             />
+          ) : section === "comments" ? (
+            <CommentsPanel status={pwStatus} onRefresh={loadAll} />
           ) : (
             <CalendarBoard
               platform={section}

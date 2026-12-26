@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright-core";
+import { generateCommentReply, resolveDeepseekConfig } from "./deepseek-client.mjs";
 
 const MIN_POST_COOLDOWN_MS = 4 * 60 * 60 * 1000; // 4 hours between posts per platform
 const MAX_POSTS_PER_24H = 2; // Max 2 posts per 24h per platform
@@ -207,10 +208,18 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
 
   function disableAutoPublishCircuitBreaker(reason) {
     const state = store.readState();
+    let changed = false;
     if (state.settings.autoPublish) {
       state.settings.autoPublish = false;
+      changed = true;
+    }
+    if (state.settings.autoReply) {
+      state.settings.autoReply = false;
+      changed = true;
+    }
+    if (changed) {
       store.writeState(state);
-      store.addLog(`Автопубликация автоматически поставлена на паузу: ${reason}`, "warn");
+      store.addLog(`Автопубликация и автоответы поставлены на паузу: ${reason}`, "warn");
     }
   }
 
@@ -626,11 +635,237 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
     }
   }
 
+  async function processAutoReplies({ maxToSend = 2 } = {}) {
+    if (busy) {
+      return { ok: false, busy: true, message: "Playwright сейчас занят" };
+    }
+
+    const state = store.readState();
+    const { apiKey } = resolveDeepseekConfig(state.settings);
+    if (!apiKey) {
+      store.addLog("[threads] Автоответ пропущен: не задан DeepSeek API ключ.", "warn");
+      return { ok: false, message: "Не задан DeepSeek API ключ" };
+    }
+
+    const sentLastHour = store.countRepliesLastHour();
+    const hourlyLimit = Math.max(1, Number(state.settings.maxRepliesPerHour || 6));
+    const maxPerPost = Math.max(1, Number(state.settings.maxRepliesPerPost ?? 10));
+    if (sentLastHour >= hourlyLimit) {
+      const msg = `Лимит автоответов в час (${hourlyLimit}) достигнут. Следующая проверка позже.`;
+      store.addLog(`[threads] ${msg}`, "info");
+      return { ok: true, rateLimited: true, replied: 0, message: msg };
+    }
+
+    busy = true;
+    let replied = 0;
+    try {
+      const page = await getActivePage("threads");
+      await page.goto("https://www.threads.com/activity/replies", {
+        waitUntil: "domcontentloaded",
+        timeout: 30000,
+      });
+      await humanDelay(page, 3000, 4800);
+
+      const cookies = await page.context().cookies();
+      const hasSession = cookies.some((c) => c.name === "sessionid" && c.value.length > 5);
+      const bodyText = await page.locator("body").innerText().catch(() => "");
+
+      const challenge = looksLikeRestrictionOrChallenge(page.url(), bodyText);
+      if (challenge) {
+        notifyAuthIssue("threads", challenge, true);
+        return { ok: false, authRequired: true, message: challenge };
+      }
+      if (!hasSession || looksLikeAuthPage(page.url(), bodyText)) {
+        const reason = "Сессия Threads истекла при проверке комментариев";
+        notifyAuthIssue("threads", reason, false);
+        return { ok: false, authRequired: true, message: reason };
+      }
+
+      const items = await page.evaluate(() => {
+        const results = [];
+        const seen = new Set();
+        const links = Array.from(document.querySelectorAll('a[href*="/post/"]'));
+        for (const a of links) {
+          const href = a.getAttribute("href") || "";
+          const match = href.match(/^(\/@([^\/]+)\/post\/[^\/?#]+)/);
+          if (!match) continue;
+          const postUrl = match[1];
+          const author = match[2];
+          if (author.toLowerCase() === "kido_desk") continue;
+          if (seen.has(postUrl)) continue;
+          seen.add(postUrl);
+
+          let container = a;
+          for (let k = 0; k < 10 && container.parentElement; k++) {
+            container = container.parentElement;
+            if (container.getAttribute("data-pressable-container") === "true") break;
+            if ((container.innerText || "").length > 35) break;
+          }
+          const rawText = String(container?.innerText || "").trim().slice(0, 600);
+          results.push({ postUrl, author, commentText: rawText });
+          if (results.length >= 10) break;
+        }
+        return results;
+      });
+
+      const candidates = items.filter((item) => {
+        if (!item.commentText || item.commentText.length < 1) return false;
+        const key = `${item.postUrl}::${item.author}`;
+        return !store.hasRepliedComment(key);
+      });
+
+      const batchLimit = Math.min(maxToSend, hourlyLimit - sentLastHour);
+      const targets = candidates.slice(0, batchLimit);
+
+      for (let i = 0; i < targets.length; i++) {
+        const item = targets[i];
+        const key = `${item.postUrl}::${item.author}`;
+        try {
+          await page.goto(`https://www.threads.com${item.postUrl}`, {
+            waitUntil: "domcontentloaded",
+            timeout: 30000,
+          });
+          await humanDelay(page, 2800, 4500);
+
+          const postText = await page.locator("body").innerText().catch(() => "");
+          const innerChallenge = looksLikeRestrictionOrChallenge(page.url(), postText);
+          if (innerChallenge) {
+            notifyAuthIssue("threads", innerChallenge, true);
+            break;
+          }
+
+          // Determine the parent @kido_desk post to enforce the per-post AI reply cap
+          const parentPostUrl =
+            (await page.evaluate(() => {
+              const a = document.querySelector('a[href^="/@kido_desk/post/"]');
+              const href = a?.getAttribute("href") || "";
+              const m = href.match(/^(\/@kido_desk\/post\/[^\/?#]+)/i);
+              return m ? m[1] : null;
+            })) || item.postUrl;
+
+          if (store.countRepliesForPost(parentPostUrl) >= maxPerPost) {
+            store.recordRepliedComment({
+              id: key,
+              postUrl: item.postUrl,
+              parentPostUrl,
+              author: item.author,
+              commentText: item.commentText.slice(0, 240),
+              replyText: `(пропущено: лимит ${maxPerPost} ответов на пост)`,
+            });
+            store.addLog(
+              `[threads] Лимит ${maxPerPost} ответов под постом ${parentPostUrl} достигнут — @${item.author} пропущен.`,
+              "info"
+            );
+            continue;
+          }
+
+          // Skip if @kido_desk already appears below the commenter handle in the thread
+          const lowerPost = postText.toLowerCase();
+          const authorIdx = lowerPost.indexOf(item.author.toLowerCase());
+          const ownAfter = authorIdx >= 0 ? lowerPost.indexOf("kido_desk", authorIdx + item.author.length + 12) : -1;
+          if (ownAfter > 0 && ownAfter - authorIdx < 1200) {
+            store.recordRepliedComment({
+              id: key,
+              postUrl: item.postUrl,
+              parentPostUrl,
+              author: item.author,
+              commentText: item.commentText.slice(0, 240),
+              replyText: "(пропущено: уже отвечено ранее)",
+            });
+            continue;
+          }
+
+          const freshSettings = store.readState().settings;
+          const gen = await generateCommentReply({
+            postText: postText.slice(0, 900),
+            commentAuthor: item.author,
+            commentText: item.commentText,
+            settings: freshSettings,
+          });
+          if (!gen.ok) {
+            store.addLog(`[threads] DeepSeek ошибка для @${item.author}: ${gen.error}`, "error");
+            continue;
+          }
+
+          const editorAlreadyOpen = await page
+            .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
+            .last()
+            .isVisible()
+            .catch(() => false);
+
+          if (!editorAlreadyOpen) {
+            const replyBtn = page
+              .locator('svg[aria-label="Ответить"], svg[aria-label="Reply"], [aria-label="Ответить"], [aria-label="Reply"]')
+              .first();
+            await replyBtn.click({ timeout: 10000 });
+            await humanDelay(page, 1200, 2200);
+          }
+
+          const editor = page
+            .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
+            .last();
+          await editor.waitFor({ state: "visible", timeout: 10000 });
+          await humanType(page, editor, gen.reply);
+
+          const postBtn = page
+            .locator('[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), [role="dialog"] button:has-text("Опубликовать"), [role="dialog"] button:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post")')
+            .last();
+          await humanDelay(page, 900, 1700);
+          await postBtn.click({ timeout: 10000 });
+          await humanDelay(page, 3800, 6200);
+
+          const afterText = await page.locator("body").innerText().catch(() => "");
+          const afterChallenge = looksLikeRestrictionOrChallenge(page.url(), afterText);
+          if (afterChallenge) {
+            notifyAuthIssue("threads", afterChallenge, true);
+            break;
+          }
+
+          store.recordRepliedComment({
+            id: key,
+            postUrl: item.postUrl,
+            parentPostUrl,
+            author: item.author,
+            commentText: item.commentText.slice(0, 240),
+            replyText: gen.reply,
+          });
+          store.addLog(`[threads] Автоответ @${item.author}: «${gen.reply.slice(0, 90)}»`, "info");
+          replied++;
+
+          if (i < targets.length - 1) {
+            await humanDelay(page, 18000, 32000);
+          }
+        } catch (err) {
+          const msg = stripAnsi(err instanceof Error ? err.message : String(err));
+          store.addLog(`[threads] Не удалось ответить @${item.author}: ${msg}`, "warn");
+        }
+      }
+
+      // Return to home feed while keeping Chrome open
+      await page.goto("https://www.threads.com/", { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => {});
+
+      const finalState = store.readState();
+      finalState.settings.lastCommentCheck = new Date().toISOString();
+      store.writeState(finalState);
+      if (replied === 0 && targets.length === 0) {
+        store.addLog("[threads] Проверка комментариев: новых ответов не найдено.");
+      }
+      return { ok: true, replied, checked: items.length };
+    } catch (err) {
+      const msg = stripAnsi(err instanceof Error ? err.message : String(err));
+      store.addLog(`[threads] Ошибка проверки комментариев: ${msg}`, "error");
+      return { ok: false, message: msg };
+    } finally {
+      busy = false;
+    }
+  }
+
   return {
     openManualLogin,
     checkSession,
     publishPost,
     syncStats,
+    processAutoReplies,
     openBrowser,
     isBrowserOpen,
     closeAll,

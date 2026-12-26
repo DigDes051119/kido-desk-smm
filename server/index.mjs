@@ -10,6 +10,7 @@ import { createStore } from "./store.mjs";
 import { createPlaywrightEngine } from "./playwright-engine.mjs";
 import { createScheduler } from "./scheduler.mjs";
 import { createSupabaseSync } from "./supabase-sync.mjs";
+import { resolveDeepseekConfig, maskKey } from "./deepseek-client.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -40,11 +41,22 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     // Non-blocking initial pull so Electron window opens immediately
   }
 
+  function syncRuntime() {
+    const s = store.readState();
+    supabaseSync
+      .pushRuntimeState(sanitizeSettingsForCloud(s.settings), {
+        ...s.playwrightState,
+        repliedComments: (s.repliedComments || []).slice(0, 100),
+      })
+      .catch(() => {});
+  }
+
   const playwrightEngine = createPlaywrightEngine(store, {
     onAuthRequired: (notif) => notifyWithSync(notif),
   });
   const scheduler = createScheduler(store, playwrightEngine, {
     onNotify: notifyWithSync,
+    onRuntimeChanged: syncRuntime,
   });
 
   const app = express();
@@ -300,7 +312,10 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       store.writeState(fresh);
       supabaseSync.pushPost(target).catch(() => {});
       supabaseSync
-        .pushRuntimeState(fresh.settings, fresh.playwrightState)
+        .pushRuntimeState(sanitizeSettingsForCloud(fresh.settings), {
+          ...fresh.playwrightState,
+          repliedComments: (fresh.repliedComments || []).slice(0, 100),
+        })
         .catch(() => {});
     }
 
@@ -341,6 +356,22 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     res.json({ notification: notif });
   });
 
+  function sanitizeSettingsForClient(settings) {
+    const { apiKey, model } = resolveDeepseekConfig(settings);
+    const { deepseekApiKey: _omit, ...rest } = settings || {};
+    return {
+      ...rest,
+      deepseekModel: model,
+      hasDeepseekKey: Boolean(apiKey),
+      deepseekKeyMasked: maskKey(apiKey),
+    };
+  }
+
+  function sanitizeSettingsForCloud(settings) {
+    const { deepseekApiKey: _omit, ...rest } = settings || {};
+    return rest;
+  }
+
   // ---- Playwright control & Settings ----
   app.get("/api/playwright/status", (_req, res) => {
     const state = store.readState();
@@ -350,8 +381,9 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
         instagram: playwrightEngine.isBrowserOpen("instagram"),
         threads: playwrightEngine.isBrowserOpen("threads"),
       },
-      settings: state.settings,
+      settings: sanitizeSettingsForClient(state.settings),
       playwrightState: state.playwrightState,
+      repliedComments: (state.repliedComments || []).slice(0, 100),
     });
   });
 
@@ -367,10 +399,11 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     }
   });
 
-  function syncRuntime() {
-    const s = store.readState();
-    supabaseSync.pushRuntimeState(s.settings, s.playwrightState).catch(() => {});
-  }
+  app.post("/api/playwright/check-replies", async (_req, res) => {
+    const result = await playwrightEngine.processAutoReplies({ maxToSend: 2 });
+    syncRuntime();
+    res.json(result);
+  });
 
   app.post("/api/playwright/login", async (req, res) => {
     const platform = req.body?.platform === "threads" ? "threads" : "instagram";
@@ -397,14 +430,39 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
 
   app.patch("/api/settings", (req, res) => {
     const state = store.readState();
-    if (typeof req.body?.autoPublish === "boolean") {
-      state.settings.autoPublish = req.body.autoPublish;
+    const b = req.body || {};
+    if (typeof b.autoPublish === "boolean") {
+      state.settings.autoPublish = b.autoPublish;
+    }
+    if (typeof b.autoReply === "boolean") {
+      state.settings.autoReply = b.autoReply;
+    }
+    if (b.maxRepliesPerHour !== undefined) {
+      const n = Number(b.maxRepliesPerHour);
+      if (Number.isFinite(n)) state.settings.maxRepliesPerHour = Math.min(20, Math.max(1, Math.round(n)));
+    }
+    if (b.maxRepliesPerPost !== undefined) {
+      const n = Number(b.maxRepliesPerPost);
+      if (Number.isFinite(n)) state.settings.maxRepliesPerPost = Math.min(50, Math.max(1, Math.round(n)));
+    }
+    if (b.replyIntervalMinutes !== undefined) {
+      const n = Number(b.replyIntervalMinutes);
+      if (Number.isFinite(n)) state.settings.replyIntervalMinutes = Math.min(120, Math.max(5, Math.round(n)));
+    }
+    if (typeof b.deepseekApiKey === "string" && b.deepseekApiKey.trim()) {
+      state.settings.deepseekApiKey = b.deepseekApiKey.trim();
+    }
+    if (typeof b.deepseekModel === "string" && b.deepseekModel.trim()) {
+      state.settings.deepseekModel = b.deepseekModel.trim();
     }
     store.writeState(state);
     supabaseSync
-      .pushRuntimeState(state.settings, state.playwrightState)
+      .pushRuntimeState(sanitizeSettingsForCloud(state.settings), {
+        ...state.playwrightState,
+        repliedComments: (state.repliedComments || []).slice(0, 100),
+      })
       .catch(() => {});
-    res.json({ settings: state.settings });
+    res.json({ settings: sanitizeSettingsForClient(state.settings) });
   });
 
   // ---- Serve built React / Material Design 3 frontend ----

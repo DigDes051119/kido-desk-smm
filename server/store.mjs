@@ -16,9 +16,17 @@ function defaultState() {
     version: 1,
     posts: generateSeedContentPlan(),
     notifications: [],
+    repliedComments: [],
     settings: {
       autoPublish: false,
+      autoReply: true,
+      replyIntervalMinutes: 20,
+      maxRepliesPerHour: 6,
+      maxRepliesPerPost: 10,
+      deepseekApiKey: "",
+      deepseekModel: "deepseek-flash",
       lastStatsSync: null,
+      lastCommentCheck: null,
     },
     playwrightState: {
       instagram: { status: "unknown", lastCheckedAt: null, message: "Не проверялось" },
@@ -49,6 +57,9 @@ export function createStore(customDataDir) {
       return {
         ...defaultState(),
         ...parsed,
+        repliedComments: Array.isArray(parsed.repliedComments)
+          ? parsed.repliedComments
+          : [],
         settings: { ...defaultState().settings, ...(parsed.settings || {}) },
         playwrightState: {
           ...defaultState().playwrightState,
@@ -198,6 +209,42 @@ export function createStore(customDataDir) {
     };
   }
 
+  function hasRepliedComment(id) {
+    const state = readState();
+    return (state.repliedComments || []).some((r) => r.id === id);
+  }
+
+  function recordRepliedComment(entry) {
+    const state = readState();
+    if (!Array.isArray(state.repliedComments)) state.repliedComments = [];
+    state.repliedComments.unshift({
+      ...entry,
+      repliedAt: entry.repliedAt || new Date().toISOString(),
+    });
+    state.repliedComments = state.repliedComments.slice(0, 300);
+    writeState(state);
+    return state.repliedComments[0];
+  }
+
+  function countRepliesLastHour() {
+    const state = readState();
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    return (state.repliedComments || []).filter((r) => {
+      const ts = new Date(r.repliedAt).getTime();
+      return !Number.isNaN(ts) && ts >= cutoff;
+    }).length;
+  }
+
+  function countRepliesForPost(parentPostUrl) {
+    if (!parentPostUrl) return 0;
+    const state = readState();
+    return (state.repliedComments || []).filter(
+      (r) =>
+        r.parentPostUrl === parentPostUrl &&
+        !String(r.replyText || "").startsWith("(пропущено:")
+    ).length;
+  }
+
   return {
     dataDir,
     mediaDir,
@@ -209,5 +256,9 @@ export function createStore(customDataDir) {
     setSessionStatus,
     createNotification,
     buildAnalytics,
+    hasRepliedComment,
+    recordRepliedComment,
+    countRepliesLastHour,
+    countRepliesForPost,
   };
 }

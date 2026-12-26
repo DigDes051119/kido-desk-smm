@@ -8,7 +8,7 @@ function postJitterMs(postId) {
   return minutes * 60 * 1000;
 }
 
-export function createScheduler(store, playwrightEngine, { onNotify } = {}) {
+export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeChanged } = {}) {
   let timer = null;
   let running = false;
 
@@ -88,6 +88,19 @@ export function createScheduler(store, playwrightEngine, { onNotify } = {}) {
             }
             store.writeState(fresh);
           }
+        }
+      }
+
+      // 3. Auto-reply to Threads comments via DeepSeek (full auto)
+      if (state.settings.autoReply && !playwrightEngine.isBusy()) {
+        const intervalMs =
+          Math.max(5, Number(state.settings.replyIntervalMinutes || 20)) * 60 * 1000;
+        const lastCheckMs = state.settings.lastCommentCheck
+          ? new Date(state.settings.lastCommentCheck).getTime()
+          : 0;
+        if (!lastCheckMs || now - lastCheckMs >= intervalMs) {
+          await playwrightEngine.processAutoReplies({ maxToSend: 2 });
+          onRuntimeChanged?.();
         }
       }
     } catch (err) {

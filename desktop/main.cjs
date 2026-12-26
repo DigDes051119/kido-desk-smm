@@ -54,10 +54,17 @@ function setupAutoUpdater() {
       version: info?.version || "",
       percent: 100,
     });
-    showNativeNotification({
-      title: "Доступно обновление Kido Desk SMM Studio",
-      body: `Версия ${info?.version || ""} скачана. Нажмите «Перезапустить и обновить».`,
-    });
+    showNativeNotification(
+      {
+        title: "Доступно обновление Kido Desk SMM Studio",
+        body: `Версия ${info?.version || ""} скачана. Нажмите, чтобы установить и перезапустить.`,
+        priority: "high",
+      },
+      () => {
+        isQuitting = true;
+        autoUpdater.quitAndInstall(true, true);
+      }
+    );
   });
 
   autoUpdater.on("error", (err) => {
@@ -69,11 +76,11 @@ function setupAutoUpdater() {
 
   setTimeout(() => {
     autoUpdater.checkForUpdates().catch(() => {});
-  }, 6000);
+  }, 3000);
 
   updateTimer = setInterval(() => {
     autoUpdater.checkForUpdates().catch(() => {});
-  }, 4 * 60 * 60 * 1000);
+  }, 15 * 60 * 1000);
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -88,7 +95,7 @@ if (!gotLock) {
     }
   });
 
-  function showNativeNotification(notif) {
+  function showNativeNotification(notif, onClick) {
     if (!Notification.isSupported()) return;
     const n = new Notification({
       title: notif.title || "Kido Desk SMM Studio",
@@ -97,6 +104,10 @@ if (!gotLock) {
       urgency: notif.priority === "high" ? "critical" : "normal",
     });
     n.on("click", () => {
+      if (typeof onClick === "function") {
+        onClick();
+        return;
+      }
       if (mainWindow) {
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
@@ -129,6 +140,15 @@ if (!gotLock) {
       if (mainWindow) {
         mainWindow.show();
         mainWindow.focus();
+      }
+    });
+
+    mainWindow.webContents.on("did-finish-load", () => {
+      if (
+        lastUpdaterStatus &&
+        (lastUpdaterStatus.state === "downloading" || lastUpdaterStatus.state === "downloaded")
+      ) {
+        sendUpdaterStatus(lastUpdaterStatus);
       }
     });
 
@@ -217,7 +237,7 @@ if (!gotLock) {
   ipcMain.on("updater:install", () => {
     if (autoUpdater) {
       isQuitting = true;
-      autoUpdater.quitAndInstall(false, true);
+      autoUpdater.quitAndInstall(true, true);
     }
   });
 

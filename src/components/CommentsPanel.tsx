@@ -1,0 +1,308 @@
+import { useMemo, useState } from "react";
+import {
+  RefreshCw,
+  MessageSquareText,
+  ExternalLink,
+  Search,
+  Sparkles,
+} from "lucide-react";
+import { api } from "../api";
+import type { PlaywrightStatus } from "../types";
+import { M3Button, M3Chip } from "./M3Components";
+
+interface CommentsPanelProps {
+  status: PlaywrightStatus | null;
+  onRefresh: () => Promise<void>;
+}
+
+function isSkippedReply(replyText: string): boolean {
+  return String(replyText || "").startsWith("(пропущено:");
+}
+
+export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
+  const [filter, setFilter] = useState<"all" | "replied" | "skipped">("all");
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const allComments = status?.repliedComments || [];
+  const lastHourCount = useMemo(() => {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    return allComments.filter((c) => {
+      if (isSkippedReply(c.replyText)) return false;
+      const ts = new Date(c.repliedAt).getTime();
+      return !Number.isNaN(ts) && ts >= cutoff;
+    }).length;
+  }, [allComments]);
+
+  const answeredCount = useMemo(
+    () => allComments.filter((c) => !isSkippedReply(c.replyText)).length,
+    [allComments]
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return allComments.filter((c) => {
+      const skipped = isSkippedReply(c.replyText);
+      if (filter === "replied" && skipped) return false;
+      if (filter === "skipped" && !skipped) return false;
+      if (!q) return true;
+      return (
+        c.author.toLowerCase().includes(q) ||
+        c.commentText.toLowerCase().includes(q) ||
+        c.replyText.toLowerCase().includes(q)
+      );
+    });
+  }, [allComments, filter, query]);
+
+  async function handleCheckNow() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await api.checkReplies();
+      setMessage(
+        res.message ||
+          `Проверка завершена: новых ответов отправлено — ${res.replied ?? 0}.`
+      );
+      await onRefresh();
+    } catch (e) {
+      setMessage(
+        e instanceof Error
+          ? e.message
+          : "Проверка комментариев доступна с ПК, где запущен Chrome."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const lastCheckLabel = status?.settings.lastCommentCheck
+    ? new Date(status.settings.lastCommentCheck).toLocaleTimeString("ru-RU", {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "—";
+
+  const modeLabel = status?.settings.autoReply
+    ? `Авто · ${status.settings.deepseekModel || "deepseek-flash"}`
+    : "Пауза";
+
+  return (
+    <div
+      className="view-animate"
+      style={{ display: "flex", flexDirection: "column", gap: 18 }}
+    >
+      <header className="studio-header">
+        <div>
+          <h1 className="editorial-greeting">
+            Комменты <em>Threads,</em>
+            <br />
+            Ответы ИИ
+          </h1>
+          <p className="studio-subtitle">
+            Комментарии зрителей и автоматические ответы DeepSeek (синхронизируется с Android)
+          </p>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <M3Button variant="outlined" onClick={onRefresh} disabled={busy}>
+            <RefreshCw size={15} />
+            Обновить
+          </M3Button>
+          <M3Button variant="yellow" onClick={handleCheckNow} disabled={busy}>
+            <Sparkles size={15} />
+            Проверить сейчас
+          </M3Button>
+        </div>
+      </header>
+
+      <div className="metrics-strip" aria-label="Сводка комментариев">
+        <span className="metric-item">
+          Ответов ИИ <strong>{answeredCount}</strong>
+        </span>
+        <span className="metric-sep">·</span>
+        <span className="metric-item">
+          За час{" "}
+          <strong>
+            {lastHourCount}/{status?.settings.maxRepliesPerHour ?? 6}
+          </strong>
+        </span>
+        <span className="metric-sep">·</span>
+        <span className="metric-item">
+          Лимит <strong>до {status?.settings.maxRepliesPerPost ?? 10}/пост</strong>
+        </span>
+        <span className="metric-sep">·</span>
+        <span className="metric-item">
+          Режим <strong>{modeLabel}</strong>
+        </span>
+        <span className="metric-sep">·</span>
+        <span className="metric-item">
+          Проверка <strong>{lastCheckLabel}</strong>
+        </span>
+      </div>
+
+      {message && <div className="m3-banner m3-banner-info">{message}</div>}
+
+      <div className="filter-pill-row" style={{ flexWrap: "wrap", gap: 10 }}>
+        <div className="filter-pill-group">
+          <button
+            type="button"
+            className={`filter-pill ${filter === "all" ? "active" : ""}`}
+            onClick={() => setFilter("all")}
+          >
+            Все ({allComments.length})
+          </button>
+          <button
+            type="button"
+            className={`filter-pill ${filter === "replied" ? "active" : ""}`}
+            onClick={() => setFilter("replied")}
+          >
+            Отвечено ИИ ({answeredCount})
+          </button>
+          <button
+            type="button"
+            className={`filter-pill ${filter === "skipped" ? "active" : ""}`}
+            onClick={() => setFilter("skipped")}
+          >
+            Пропущено ({allComments.length - answeredCount})
+          </button>
+        </div>
+
+        <div style={{ position: "relative", minWidth: 220, flex: "1 1 220px", maxWidth: 320 }}>
+          <Search
+            size={15}
+            style={{
+              position: "absolute",
+              left: 14,
+              top: "50%",
+              transform: "translateY(-50%)",
+              color: "var(--ink-muted)",
+              pointerEvents: "none",
+            }}
+          />
+          <input
+            className="m3-input"
+            style={{ paddingLeft: 36, height: 38, borderRadius: 999 }}
+            placeholder="Поиск по @автору или тексту"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="studio-empty-state">
+          <MessageSquareText
+            size={28}
+            style={{ marginBottom: 8, opacity: 0.45 }}
+          />
+          <div>
+            {allComments.length === 0
+              ? "Пока нет обработанных комментариев. Как только зрители напишут под постами в Threads, автоответчик DeepSeek ответит и отобразит переписку здесь и в Android APK."
+              : "По выбранному фильтру или поиску ничего не найдено."}
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {filtered.map((item) => {
+            const skipped = isSkippedReply(item.replyText);
+            const postLink = item.postUrl?.startsWith("http")
+              ? item.postUrl
+              : `https://www.threads.com${item.postUrl || ""}`;
+            return (
+              <article
+                key={item.id}
+                className="m3-card"
+                style={{ display: "flex", flexDirection: "column", gap: 12 }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: 15 }}>@{item.author}</strong>
+                    <M3Chip tone={skipped ? "secondary" : "success"}>
+                      {skipped ? "Пропущено" : "Ответ ИИ"}
+                    </M3Chip>
+                    <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+                      {new Date(item.repliedAt).toLocaleString("ru-RU", {
+                        day: "numeric",
+                        month: "short",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  </div>
+
+                  {item.postUrl && (
+                    <a
+                      href={postLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="m3-btn m3-btn-tonal"
+                      style={{ height: 32, padding: "0 12px", fontSize: 12, textDecoration: "none" }}
+                    >
+                      <ExternalLink size={13} />
+                      Открыть в Threads
+                    </a>
+                  )}
+                </div>
+
+                {/* Viewer Comment */}
+                <div
+                  style={{
+                    background: "var(--bg-pill-card)",
+                    borderRadius: 16,
+                    padding: "12px 14px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                  }}
+                >
+                  <span style={{ fontSize: 11, fontWeight: 700, color: "var(--ink-muted)", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+                    Комментарий зрителя
+                  </span>
+                  <div style={{ fontSize: 14, lineHeight: 1.45, color: "var(--ink-primary)", whiteSpace: "pre-wrap" }}>
+                    {item.commentText || "—"}
+                  </div>
+                </div>
+
+                {/* AI Reply */}
+                <div
+                  style={{
+                    background: skipped ? "#f4f5f7" : "#e5f2ff",
+                    borderRadius: 16,
+                    padding: "12px 14px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: skipped ? "var(--ink-muted)" : "#007de4",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.03em",
+                    }}
+                  >
+                    {skipped ? "Статус" : "Ответ ИИ (DeepSeek)"}
+                  </span>
+                  <div style={{ fontSize: 14, lineHeight: 1.45, color: "var(--ink-primary)", whiteSpace: "pre-wrap" }}>
+                    {item.replyText}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

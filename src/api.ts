@@ -483,6 +483,9 @@ export const api = {
             threads: { status: "unknown", lastCheckedAt: null, message: "Ожидание синхронизации с ПК" },
             logs: [],
           },
+          repliedComments: Array.isArray(data?.playwright_state?.repliedComments)
+            ? data.playwright_state.repliedComments
+            : [],
         };
       }
     ),
@@ -517,8 +520,24 @@ export const api = {
       },
       180_000
     ),
-  updateSettings: (settings: { autoPublish: boolean }) =>
-    req<{ settings: { autoPublish: boolean } }>("/api/settings", {
+  checkReplies: () =>
+    req<{ ok: boolean; replied?: number; checked?: number; message?: string }>(
+      "/api/playwright/check-replies",
+      {
+        method: "POST",
+      },
+      180_000
+    ),
+  updateSettings: (settings: {
+    autoPublish?: boolean;
+    autoReply?: boolean;
+    maxRepliesPerHour?: number;
+    maxRepliesPerPost?: number;
+    replyIntervalMinutes?: number;
+    deepseekApiKey?: string;
+    deepseekModel?: string;
+  }) =>
+    req<{ settings: PlaywrightStatus["settings"] }>("/api/settings", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(settings),

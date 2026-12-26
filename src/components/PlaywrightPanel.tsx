@@ -7,6 +7,7 @@ import {
   BellRing,
   RefreshCw,
   Globe,
+  MessageSquareText,
 } from "lucide-react";
 import { api, getApiBase, setApiBase } from "../api";
 import type { AnalyticsSummary, Platform, PlaywrightStatus } from "../types";
@@ -39,6 +40,30 @@ export function PlaywrightPanel({
   const [message, setMessage] = useState<string | null>(null);
   const [lanUrl, setLanUrl] = useState<string>("");
   const [customServerUrl, setCustomServerUrl] = useState<string>(getApiBase());
+  const [dsKeyInput, setDsKeyInput] = useState<string>("");
+  const [dsModelInput, setDsModelInput] = useState<string>(
+    status?.settings.deepseekModel || "deepseek-flash"
+  );
+  const [maxRepliesInput, setMaxRepliesInput] = useState<string>(
+    String(status?.settings.maxRepliesPerHour ?? 6)
+  );
+  const [maxPerPostInput, setMaxPerPostInput] = useState<string>(
+    String(status?.settings.maxRepliesPerPost ?? 10)
+  );
+
+  useEffect(() => {
+    if (status?.settings.deepseekModel) setDsModelInput(status.settings.deepseekModel);
+    if (status?.settings.maxRepliesPerHour !== undefined) {
+      setMaxRepliesInput(String(status.settings.maxRepliesPerHour));
+    }
+    if (status?.settings.maxRepliesPerPost !== undefined) {
+      setMaxPerPostInput(String(status.settings.maxRepliesPerPost));
+    }
+  }, [
+    status?.settings.deepseekModel,
+    status?.settings.maxRepliesPerHour,
+    status?.settings.maxRepliesPerPost,
+  ]);
 
   useEffect(() => {
     api
@@ -214,6 +239,129 @@ export function PlaywrightPanel({
             Тест уведомления
           </M3Button>
         </div>
+      </div>
+
+      {/* DeepSeek Auto-Reply Card */}
+      <div className="m3-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <MessageSquareText size={18} color="var(--ink-primary)" />
+            <strong style={{ fontSize: 15 }}>Автоответчик на комментарии (DeepSeek)</strong>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <M3Chip tone={status?.settings.hasDeepseekKey ? "success" : "warning"}>
+              {status?.settings.hasDeepseekKey
+                ? `Ключ: ${status.settings.deepseekKeyMasked || "подключён"}`
+                : "Нет ключа"}
+            </M3Chip>
+            <M3Chip tone="primary">{status?.settings.deepseekModel || "deepseek-flash"}</M3Chip>
+          </div>
+        </div>
+
+        <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", fontSize: 14, fontWeight: 600 }}>
+          <input
+            type="checkbox"
+            checked={Boolean(status?.settings.autoReply)}
+            onChange={(e) =>
+              runAction(
+                () => api.updateSettings({ autoReply: e.target.checked }),
+                e.target.checked
+                  ? "Автоответ на комментарии Threads включён (полный автомат)."
+                  : "Автоответ на комментарии Threads поставлен на паузу."
+              )
+            }
+            style={{ width: 18, height: 18, accentColor: "#111318" }}
+          />
+          Автоответ на комментарии Threads (полный автомат)
+        </label>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <input
+            type="password"
+            className="m3-input"
+            style={{ maxWidth: 260 }}
+            value={dsKeyInput}
+            onChange={(e) => setDsKeyInput(e.target.value)}
+            placeholder="Новый DeepSeek API ключ (sk-...)"
+          />
+          <select
+            className="m3-select"
+            style={{ maxWidth: 180 }}
+            value={dsModelInput}
+            onChange={(e) => setDsModelInput(e.target.value)}
+          >
+            <option value="deepseek-flash">deepseek-flash (дешёвая)</option>
+            <option value="deepseek-v4-pro">deepseek-v4-pro</option>
+          </select>
+          <input
+            type="number"
+            min={1}
+            max={20}
+            className="m3-input"
+            style={{ width: 88 }}
+            value={maxRepliesInput}
+            onChange={(e) => setMaxRepliesInput(e.target.value)}
+            title="Лимит ответов в час"
+          />
+          <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>отв./час</span>
+          <input
+            type="number"
+            min={1}
+            max={50}
+            className="m3-input"
+            style={{ width: 88 }}
+            value={maxPerPostInput}
+            onChange={(e) => setMaxPerPostInput(e.target.value)}
+            title="Максимум первых комментариев на 1 пост"
+          />
+          <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>на пост</span>
+          <M3Button
+            variant="filled"
+            disabled={busy}
+            onClick={() =>
+              runAction(async () => {
+                await api.updateSettings({
+                  ...(dsKeyInput.trim() ? { deepseekApiKey: dsKeyInput.trim() } : {}),
+                  deepseekModel: dsModelInput,
+                  maxRepliesPerHour: Math.max(1, Math.min(20, Number(maxRepliesInput) || 6)),
+                  maxRepliesPerPost: Math.max(1, Math.min(50, Number(maxPerPostInput) || 10)),
+                });
+                setDsKeyInput("");
+              }, "Настройки DeepSeek автоответчика сохранены.")
+            }
+          >
+            Сохранить
+          </M3Button>
+          <M3Button
+            variant="yellow"
+            disabled={busy}
+            onClick={() =>
+              runAction(
+                () => api.checkReplies(),
+                "Проверка комментариев Threads завершена."
+              )
+            }
+          >
+            <MessageSquareText size={15} />
+            Проверить сейчас
+          </M3Button>
+        </div>
+
+        {(status?.repliedComments || []).length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 190, overflowY: "auto" }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-muted)" }}>
+              Последние автоответы ({status?.repliedComments?.length}):
+            </span>
+            {(status?.repliedComments || []).slice(0, 8).map((rc) => (
+              <div key={rc.id} className="studio-log-row" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
+                  @{rc.author} · {new Date(rc.repliedAt).toLocaleString("ru-RU")}
+                </span>
+                <span style={{ fontSize: 12.5 }}>{rc.replyText}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Analytics Notes */}

@@ -199,10 +199,11 @@ export function createSupabaseSync() {
   }
 
   async function pushRuntimeState(settings, playwrightState) {
+    const { deepseekApiKey: _omit, ...safeSettings } = settings || {};
     const { error } = await supabase.from("smm_runtime_state").upsert(
       {
         id: "default",
-        settings,
+        settings: safeSettings,
         playwright_state: playwrightState,
         updated_at: new Date().toISOString(),
       },

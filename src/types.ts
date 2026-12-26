@@ -84,6 +84,16 @@ export interface AnalyticsSummary {
   lastStatsSync: string | null;
 }
 
+export interface RepliedComment {
+  id: string;
+  postUrl: string;
+  parentPostUrl?: string;
+  author: string;
+  commentText: string;
+  replyText: string;
+  repliedAt: string;
+}
+
 export interface PlaywrightStatus {
   busy: boolean;
   browserOpen?: {
@@ -92,11 +102,20 @@ export interface PlaywrightStatus {
   };
   settings: {
     autoPublish: boolean;
+    autoReply?: boolean;
+    replyIntervalMinutes?: number;
+    maxRepliesPerHour?: number;
+    maxRepliesPerPost?: number;
+    deepseekModel?: string;
+    hasDeepseekKey?: boolean;
+    deepseekKeyMasked?: string;
     lastStatsSync: string | null;
+    lastCommentCheck?: string | null;
   };
   playwrightState: {
     instagram: { status: string; lastCheckedAt: string | null; message: string };
     threads: { status: string; lastCheckedAt: string | null; message: string };
     logs: Array<{ id: string; level: string; message: string; at: string }>;
   };
+  repliedComments?: RepliedComment[];
 }

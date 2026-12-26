@@ -975,7 +975,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
 
           const postBtn = page
             .locator(
-              '[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post"), button:has-text("Опубликовать"), button:has-text("Post")'
+              '[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post"), button:has-text("Опубликовать"), button:has-text("Post"), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has(title:text-is("Ответ")), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has(title:text-is("Reply")), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has-text("Ответ")'
             )
             .last();
           await humanDelay(page, 900, 1700);

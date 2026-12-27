@@ -71,6 +71,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
   const contexts = new Map();
   const publishedIdsInMemory = new Set();
   const lastPublishedMsByPlatform = new Map();
+  const lastSeenReplyCountByPost = new Map();
 
   function getProfileDir(platform) {
     const dir = path.join(store.profilesDir, platform);
@@ -652,7 +653,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
     }
   }
 
-  async function processAutoReplies({ maxToSend = 2 } = {}) {
+  async function processAutoReplies({ maxToSend = 1 } = {}) {
     if (busy) {
       return { ok: false, busy: true, message: "Playwright сейчас занят" };
     }
@@ -701,28 +702,54 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
         return { ok: false, authRequired: true, message: reason };
       }
 
-      // 1. Collect @kido_desk's latest 3 posts directly from the profile page
-      const recentPostUrls = await page.evaluate(() => {
-        const links = Array.from(document.querySelectorAll('a[href*="/@kido_desk/post/"]'));
+      // 1. Collect @kido_desk's latest 3 posts AND their comment counts directly from the profile page
+      const recentPosts = await page.evaluate(() => {
+        const containers = Array.from(
+          document.querySelectorAll('[data-pressable-container="true"]')
+        );
         const seen = new Set();
-        const urls = [];
-        for (const a of links) {
+        const list = [];
+        for (const el of containers) {
+          const a = el.querySelector('a[href*="/@kido_desk/post/"]');
+          if (!a) continue;
           const href = a.getAttribute("href") || "";
           const m = href.match(/^(\/@kido_desk\/post\/[^\/?#]+)/i);
           if (!m || seen.has(m[1])) continue;
           seen.add(m[1]);
-          urls.push(m[1]);
-          if (urls.length >= 3) break;
+
+          let replyCount = 0;
+          const buttons = Array.from(el.querySelectorAll('div[role="button"], button'));
+          for (const btn of buttons) {
+            const titles = Array.from(btn.querySelectorAll("title")).map((t) =>
+              (t.textContent || "").trim()
+            );
+            const isReplyBtn =
+              titles.includes("Ответ") ||
+              titles.includes("Reply") ||
+              titles.includes("Комментировать") ||
+              titles.includes("Comment");
+            if (isReplyBtn) {
+              const digits = String(btn.textContent || "").replace(/\D+/g, "");
+              replyCount = digits ? parseInt(digits, 10) : 0;
+              break;
+            }
+          }
+          list.push({ url: m[1], replyCount });
+          if (list.length >= 3) break;
         }
-        return urls;
+        return list;
       });
 
-      // 2. Scan each post for real viewer comments strictly BEFORE "Связанные ветки" / "Related threads"
+      // 2. Scan only posts that actually have NEW comments (skip 0-reply or unchanged handled posts)
       const discovered = [];
-      for (const parentPostUrl of recentPostUrls) {
-        if (store.countRepliesForPost(parentPostUrl) >= maxPerPost) {
-          continue;
-        }
+      const scannedPostCounts = new Map();
+      for (const { url: parentPostUrl, replyCount } of recentPosts) {
+        if (replyCount === 0) continue;
+        if (store.countRepliesForPost(parentPostUrl) >= maxPerPost) continue;
+        const prev = lastSeenReplyCountByPost.get(parentPostUrl);
+        if (prev && prev.count === replyCount && prev.fullyHandled) continue;
+
+        scannedPostCounts.set(parentPostUrl, replyCount);
         try {
           await page.goto(`https://www.threads.com${parentPostUrl}`, {
             waitUntil: "domcontentloaded",
@@ -858,6 +885,10 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
 
       const batchLimit = Math.min(maxToSend, hourlyLimit - sentLastHour);
       const targets = candidates.slice(0, batchLimit);
+      const remainingCandidates = Math.max(0, candidates.length - targets.length);
+      const pendingParentsAfter = new Set(
+        candidates.slice(batchLimit).map((c) => c.parentPostUrl)
+      );
 
       for (let i = 0; i < targets.length; i++) {
         const item = targets[i];
@@ -1001,12 +1032,19 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
           replied++;
 
           if (i < targets.length - 1) {
-            await humanDelay(page, 12000, 20000);
+            await humanDelay(page, 60000, 120000);
           }
         } catch (err) {
           const msg = stripAnsi(err instanceof Error ? err.message : String(err));
           store.addLog(`[threads] Не удалось ответить @${item.author}: ${msg}`, "warn");
         }
+      }
+
+      for (const [parentUrl, count] of scannedPostCounts.entries()) {
+        lastSeenReplyCountByPost.set(parentUrl, {
+          count,
+          fullyHandled: !pendingParentsAfter.has(parentUrl),
+        });
       }
 
       // Return to home feed while keeping Chrome open
@@ -1018,7 +1056,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       if (replied === 0 && targets.length === 0) {
         store.addLog(`[threads] Проверка комментариев: проверено ${checked}, новых без ответа не найдено.`);
       }
-      return { ok: true, replied, checked };
+      return { ok: true, replied, checked, hasMorePending: remainingCandidates > 0 };
     } catch (err) {
       const msg = stripAnsi(err instanceof Error ? err.message : String(err));
       store.addLog(`[threads] Ошибка проверки комментариев: ${msg}`, "error");

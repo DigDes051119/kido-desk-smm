@@ -8,9 +8,21 @@ function postJitterMs(postId) {
   return minutes * 60 * 1000;
 }
 
+function isNightTimeBishkek(nowMs) {
+  // Bishkek is UTC+6 (no DST). Quiet hours: 23:30 – 08:30 local time.
+  const bishkek = new Date(nowMs + 6 * 60 * 60 * 1000);
+  const mins = bishkek.getUTCHours() * 60 + bishkek.getUTCMinutes();
+  return mins >= 23 * 60 + 30 || mins < 8 * 60 + 30;
+}
+
+function randomInt(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
 export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeChanged, onPostUpdated } = {}) {
   let timer = null;
   let running = false;
+  let nextReplyCheckAtMs = 0;
 
   async function tick() {
     if (running) return;
@@ -93,16 +105,18 @@ export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeCh
         }
       }
 
-      // 3. Auto-reply to Threads comments via DeepSeek (full auto)
+      // 3. Auto-reply to Threads comments via DeepSeek (quiet hours + randomized human intervals)
       if (state.settings.autoReply && !playwrightEngine.isBusy()) {
-        const intervalMs =
-          Math.max(5, Number(state.settings.replyIntervalMinutes || 20)) * 60 * 1000;
-        const lastCheckMs = state.settings.lastCommentCheck
-          ? new Date(state.settings.lastCommentCheck).getTime()
-          : 0;
-        if (!lastCheckMs || now - lastCheckMs >= intervalMs) {
-          await playwrightEngine.processAutoReplies({ maxToSend: 2 });
+        if (!isNightTimeBishkek(now) && now >= nextReplyCheckAtMs) {
+          const res = await playwrightEngine.processAutoReplies({ maxToSend: 1 });
           onRuntimeChanged?.();
+          if (res?.hasMorePending) {
+            // More unanswered comments waiting — reply again after a random 8–18 min pause
+            nextReplyCheckAtMs = now + randomInt(8, 18) * 60 * 1000;
+          } else {
+            // Caught up — next profile check in a random 45–70 min window
+            nextReplyCheckAtMs = now + randomInt(45, 70) * 60 * 1000;
+          }
         }
       }
     } catch (err) {

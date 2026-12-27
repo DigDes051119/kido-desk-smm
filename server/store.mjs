@@ -20,7 +20,7 @@ function defaultState() {
     settings: {
       autoPublish: false,
       autoReply: true,
-      replyIntervalMinutes: 20,
+      replyIntervalMinutes: 55,
       maxRepliesPerHour: 6,
       maxRepliesPerPost: 10,
       deepseekApiKey: "",

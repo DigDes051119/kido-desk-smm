@@ -794,4 +794,55 @@ export const api = {
       return { user: (Array.isArray(data) ? data[0] : data) as KidoAdminUser };
     }
   },
+
+  setKidoUserBan: async (
+    userId: string,
+    banned: boolean,
+    reason?: string
+  ): Promise<{ user: Partial<KidoAdminUser> }> => {
+    try {
+      return await req<{ user: Partial<KidoAdminUser> }>(
+        `/api/kido-admin/users/${encodeURIComponent(userId)}/ban`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ banned, reason: reason?.trim() || null }),
+        },
+        12_000
+      );
+    } catch {
+      const { data, error } = await kidoSb.rpc("admin_set_user_ban", {
+        p_secret: KIDO_ADMIN_DB_SECRET,
+        p_user_id: userId,
+        p_banned: banned,
+        p_reason: reason?.trim() || null,
+      });
+      if (error || !data || (Array.isArray(data) && data.length === 0)) {
+        throw new Error(error?.message || "Не удалось обновить статус блокировки");
+      }
+      return { user: (Array.isArray(data) ? data[0] : data) as Partial<KidoAdminUser> };
+    }
+  },
+
+  deleteKidoUser: async (userId: string): Promise<{ deleted: boolean }> => {
+    try {
+      return await req<{ deleted: boolean }>(
+        `/api/kido-admin/users/${encodeURIComponent(userId)}`,
+        { method: "DELETE" },
+        12_000
+      );
+    } catch {
+      const { data, error } = await kidoSb.rpc("admin_delete_user", {
+        p_secret: KIDO_ADMIN_DB_SECRET,
+        p_user_id: userId,
+      });
+      if (error) {
+        throw new Error(error?.message || "Не удалось удалить пользователя");
+      }
+      if (!data) {
+        throw new Error("Пользователь не найден");
+      }
+      return { deleted: true };
+    }
+  },
 };

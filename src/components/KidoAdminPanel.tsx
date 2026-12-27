@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Ban,
   BarChart3,
   Bell,
   Briefcase,
@@ -17,6 +18,7 @@ import {
   ShieldCheck,
   Smartphone,
   Tablet,
+  Trash2,
   User,
   Users,
   XCircle,
@@ -362,10 +364,11 @@ export function KidoAdminPanel({ activeTab, onTabChange }: KidoAdminPanelProps) 
   const [analytics, setAnalytics] = useState<KidoAdminAnalytics | null>(null);
   const [users, setUsers] = useState<KidoAdminUser[]>([]);
   const [search, setSearch] = useState("");
-  const [planFilter, setPlanFilter] = useState<"all" | KidoUserPlan>("all");
+  const [planFilter, setPlanFilter] = useState<"all" | KidoUserPlan | "banned">("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [banReasons, setBanReasons] = useState<Record<string, string>>({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -401,11 +404,72 @@ export function KidoAdminPanel({ activeTab, onTabChange }: KidoAdminPanelProps) 
     }
   }
 
+  async function handleBanToggle(u: KidoAdminUser) {
+    const nextBanned = !u.is_banned;
+    const reason = nextBanned ? (banReasons[u.id] ?? u.ban_reason ?? "").trim() : "";
+    setUpdatingId(u.id);
+    setError(null);
+    try {
+      await api.setKidoUserBan(u.id, nextBanned, reason);
+      setUsers((prev) =>
+        prev.map((item) =>
+          item.id === u.id
+            ? {
+                ...item,
+                is_banned: nextBanned,
+                ban_reason: nextBanned ? reason || null : null,
+                banned_at: nextBanned ? new Date().toISOString() : null,
+              }
+            : item
+        )
+      );
+      if (!nextBanned) {
+        setBanReasons((prev) => {
+          const next = { ...prev };
+          delete next[u.id];
+          return next;
+        });
+      }
+      void loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Ошибка блокировки пользователя");
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
+  async function handleDeleteUser(u: KidoAdminUser) {
+    if (
+      !window.confirm(
+        `Удалить пользователя ${u.full_name || u.email} навсегда вместе с его объявлениями?`
+      )
+    ) {
+      return;
+    }
+    setUpdatingId(u.id);
+    setError(null);
+    try {
+      await api.deleteKidoUser(u.id);
+      setUsers((prev) => prev.filter((item) => item.id !== u.id));
+      void loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Ошибка удаления пользователя");
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
+  const bannedCount = useMemo(
+    () => users.filter((u) => Boolean(u.is_banned)).length,
+    [users]
+  );
+
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return users.filter((u) => {
       const plan = u.plan ?? "free";
-      if (planFilter !== "all" && plan !== planFilter) return false;
+      if (planFilter === "banned" && !u.is_banned) return false;
+      if (planFilter !== "all" && planFilter !== "banned" && plan !== planFilter) return false;
       if (!q) return true;
       return (
         (u.full_name ?? "").toLowerCase().includes(q) ||
@@ -672,14 +736,18 @@ export function KidoAdminPanel({ activeTab, onTabChange }: KidoAdminPanelProps) 
             </div>
 
             <div className="filter-pill-group">
-              {(["all", "free", "pro", "max"] as const).map((p) => (
+              {(["all", "free", "pro", "max", "banned"] as const).map((p) => (
                 <button
                   key={p}
                   type="button"
                   className={`filter-pill ${planFilter === p ? "active" : ""}`}
                   onClick={() => setPlanFilter(p)}
                 >
-                  {p === "all" ? `Все (${users.length})` : p.toUpperCase()}
+                  {p === "all"
+                    ? `Все (${users.length})`
+                    : p === "banned"
+                    ? `Бан (${bannedCount})`
+                    : p.toUpperCase()}
                 </button>
               ))}
             </div>
@@ -705,6 +773,7 @@ export function KidoAdminPanel({ activeTab, onTabChange }: KidoAdminPanelProps) 
                         {(u.plan === "pro" || u.plan === "max") && (
                           <ShieldCheck size={14} className="kido-text-blue kido-shrink-0" />
                         )}
+                        {u.is_banned && <span className="kido-banned-badge">Забанен</span>}
                       </div>
                       <p className="kido-user-meta">{u.email}</p>
                       {(u.phone || u.city) && (
@@ -714,6 +783,10 @@ export function KidoAdminPanel({ activeTab, onTabChange }: KidoAdminPanelProps) 
                       )}
                     </div>
                   </div>
+
+                  {u.is_banned && u.ban_reason && (
+                    <div className="kido-ban-reason-box">Причина: {u.ban_reason}</div>
+                  )}
 
                   <div className="kido-plan-switcher">
                     {(["free", "pro", "max"] as const).map((p) => {
@@ -730,6 +803,51 @@ export function KidoAdminPanel({ activeTab, onTabChange }: KidoAdminPanelProps) 
                         </button>
                       );
                     })}
+                  </div>
+
+                  <div className="kido-user-mod-row">
+                    {!u.is_banned && (
+                      <input
+                        type="text"
+                        value={banReasons[u.id] ?? ""}
+                        onChange={(e) =>
+                          setBanReasons((prev) => ({
+                            ...prev,
+                            [u.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Причина бана..."
+                        className="kido-ban-input"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      disabled={updatingId === u.id}
+                      onClick={() => void handleBanToggle(u)}
+                      className={`kido-mod-btn ${u.is_banned ? "is-unban" : "is-ban"}`}
+                    >
+                      {u.is_banned ? (
+                        <>
+                          <CheckCircle2 size={14} />
+                          Разбанить
+                        </>
+                      ) : (
+                        <>
+                          <Ban size={14} />
+                          Забанить
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={updatingId === u.id}
+                      onClick={() => void handleDeleteUser(u)}
+                      title="Удалить пользователя"
+                      aria-label="Удалить пользователя"
+                      className="kido-mod-delete-btn"
+                    >
+                      <Trash2 size={15} />
+                    </button>
                   </div>
                 </div>
               ))}

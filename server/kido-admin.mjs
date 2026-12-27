@@ -294,10 +294,75 @@ export function createKidoAdminClient(options = {}) {
     return { user: Array.isArray(data) ? data[0] : data };
   }
 
+  async function setUserBan(userId, banned, reason = "") {
+    if (!userId || typeof userId !== "string") {
+      throw new Error("Некорректный ID пользователя");
+    }
+    const isBanned = Boolean(banned);
+    const cleanReason = isBanned ? String(reason || "").trim().slice(0, 500) : "";
+
+    try {
+      const res = await siteFetch(`/api/admin/users/${encodeURIComponent(userId)}/ban`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ banned: isBanned, reason: cleanReason || null }),
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch {
+      // Fallback to direct Kido Desk Supabase RPC below
+    }
+
+    const { data, error } = await supabase.rpc("admin_set_user_ban", {
+      p_secret: adminDbSecret,
+      p_user_id: userId,
+      p_banned: isBanned,
+      p_reason: cleanReason || null,
+    });
+    if (error || !data || (Array.isArray(data) && data.length === 0)) {
+      throw new Error(error?.message || "Не удалось обновить статус блокировки");
+    }
+
+    return { user: Array.isArray(data) ? data[0] : data };
+  }
+
+  async function deleteUser(userId) {
+    if (!userId || typeof userId !== "string") {
+      throw new Error("Некорректный ID пользователя");
+    }
+
+    try {
+      const res = await siteFetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch {
+      // Fallback to direct Kido Desk Supabase RPC below
+    }
+
+    const { data, error } = await supabase.rpc("admin_delete_user", {
+      p_secret: adminDbSecret,
+      p_user_id: userId,
+    });
+    if (error) {
+      throw new Error(error?.message || "Не удалось удалить пользователя");
+    }
+    if (!data) {
+      throw new Error("Пользователь не найден");
+    }
+
+    return { deleted: true };
+  }
+
   return {
     getOverview,
     getFunnel,
     runFunnel,
     setUserPlan,
+    setUserBan,
+    deleteUser,
   };
 }

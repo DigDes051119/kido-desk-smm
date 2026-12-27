@@ -168,6 +168,9 @@ export interface KidoAdminUser {
   plan: KidoUserPlan;
   ads_created_count?: number;
   services_created_count?: number;
+  is_banned?: boolean;
+  ban_reason?: string | null;
+  banned_at?: string | null;
   created_at: string;
 }
 

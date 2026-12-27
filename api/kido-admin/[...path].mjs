@@ -4,7 +4,7 @@ const kidoAdmin = createKidoAdminClient();
 
 function setCors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PATCH,OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
 }
 
@@ -60,6 +60,26 @@ export default async function handler(req, res) {
     ) {
       const body = await readJsonBody(req);
       const data = await kidoAdmin.setUserPlan(decodeURIComponent(segments[1]), body.plan);
+      return res.status(200).json(data);
+    }
+
+    if (
+      req.method === "PATCH" &&
+      segments.length === 3 &&
+      segments[0] === "users" &&
+      segments[2] === "ban"
+    ) {
+      const body = await readJsonBody(req);
+      const data = await kidoAdmin.setUserBan(
+        decodeURIComponent(segments[1]),
+        body.banned,
+        body.reason
+      );
+      return res.status(200).json(data);
+    }
+
+    if (req.method === "DELETE" && segments.length === 2 && segments[0] === "users") {
+      const data = await kidoAdmin.deleteUser(decodeURIComponent(segments[1]));
       return res.status(200).json(data);
     }
 

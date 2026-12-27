@@ -510,6 +510,28 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     }
   });
 
+  app.patch("/api/kido-admin/users/:id/ban", async (req, res) => {
+    try {
+      const banned = Boolean(req.body?.banned);
+      const reason = typeof req.body?.reason === "string" ? req.body.reason : "";
+      const data = await kidoAdmin.setUserBan(req.params.id, banned, reason);
+      res.json(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.delete("/api/kido-admin/users/:id", async (req, res) => {
+    try {
+      const data = await kidoAdmin.deleteUser(req.params.id);
+      res.json(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: message });
+    }
+  });
+
   // ---- Serve built React / Material Design 3 frontend ----
   const distDir = path.join(PROJECT_ROOT, "dist");
   if (fs.existsSync(distDir)) {

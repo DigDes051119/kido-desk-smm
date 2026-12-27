@@ -8,7 +8,6 @@ import {
   Eye,
   Globe,
   Loader2,
-  Mail,
   Monitor,
   Package,
   Play,
@@ -135,7 +134,7 @@ function AdminFunnelSection() {
         if ((json.sent ?? 0) > 0) setPushBody("");
       } else {
         setResultMsg(
-          `Готово · Email: ${json.emailSent ?? 0}, TG: ${json.telegramSent ?? 0}, Push: ${json.pushSent ?? 0}, Спящих: ${json.dormantMarked ?? 0}`
+          `Готово · Push: ${json.pushSent ?? 0}, Спящих: ${json.dormantMarked ?? 0}`
         );
       }
       await loadFunnel();
@@ -160,10 +159,10 @@ function AdminFunnelSection() {
 
       <div className="kido-grid-2-wide">
         <div className="kido-stack">
-          {/* Channel Status */}
+          {/* Channel Status (Web Push only) */}
           <div className="kido-card">
             <div className="kido-card-head">
-              <h2 className="kido-card-title">Каналы воронки</h2>
+              <h2 className="kido-card-title">Канал воронки</h2>
               <button
                 type="button"
                 onClick={() => void loadFunnel()}
@@ -173,21 +172,39 @@ function AdminFunnelSection() {
                 <RefreshCw size={15} className={loading ? "kido-spin" : ""} />
               </button>
             </div>
-            <div className="kido-grid-3">
-              {[
-                { label: "Web Push", ok: channels?.pushConfigured, Icon: Bell },
-                { label: "Email", ok: channels?.emailConfigured, Icon: Mail },
-                { label: "Telegram", ok: channels?.telegramConfigured, Icon: Send },
-              ].map(({ label, ok, Icon }) => (
-                <div
-                  key={label}
-                  className={`kido-channel-tile ${ok ? "is-ok" : "is-idle"}`}
-                >
-                  <Icon size={16} />
-                  <p className="kido-channel-name">{label}</p>
-                  <p className="kido-channel-state">{ok ? "Активен" : "Нужен ключ"}</p>
+            <div
+              className={`kido-channel-tile ${channels?.pushConfigured ? "is-ok" : "is-idle"}`}
+              style={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                padding: "12px 14px",
+                textAlign: "left",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <Bell size={18} />
+                <div>
+                  <p className="kido-channel-name" style={{ margin: 0, fontSize: 13 }}>
+                    Web Push
+                  </p>
+                  <p className="kido-channel-state" style={{ margin: "2px 0 0", fontSize: 11 }}>
+                    {channels?.pushConfigured
+                      ? "VAPID-ключи активны"
+                      : "Нужен ключ / Redeploy"}
+                  </p>
                 </div>
-              ))}
+              </div>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  background: channels?.pushConfigured ? "rgba(22,163,74,0.12)" : "rgba(138,148,166,0.14)",
+                }}
+              >
+                {channels?.pushConfigured ? "Активен" : "Ожидание"}
+              </span>
             </div>
           </div>
 
@@ -209,25 +226,7 @@ function AdminFunnelSection() {
                 </div>
                 <p className="kido-kpi-val">{funnel.pushActiveCount}</p>
                 <p className="kido-kpi-label">
-                  Push-подписок (PWA: {funnel.pushStandaloneCount})
-                </p>
-              </div>
-              <div className="kido-card kido-kpi-card">
-                <div className="kido-icon-circle">
-                  <Mail size={17} />
-                </div>
-                <p className="kido-kpi-val">{funnel.emailCount}</p>
-                <p className="kido-kpi-label">
-                  Email · Приветствий: {funnel.welcomeSentCount}
-                </p>
-              </div>
-              <div className="kido-card kido-kpi-card">
-                <div className="kido-icon-circle">
-                  <Send size={17} />
-                </div>
-                <p className="kido-kpi-val">{funnel.telegramCount}</p>
-                <p className="kido-kpi-label">
-                  Telegram · Спящих: {funnel.dormantCount}
+                  Push-подписок (PWA: {funnel.pushStandaloneCount} · Род: {funnel.pushParentCount} · Биз: {funnel.pushBusinessCount})
                 </p>
               </div>
             </div>
@@ -259,7 +258,7 @@ function AdminFunnelSection() {
                 {running === "digest" ? (
                   <Loader2 size={14} className="kido-spin" />
                 ) : (
-                  <Mail size={13} />
+                  <Bell size={13} />
                 )}
                 Дайджест
               </button>

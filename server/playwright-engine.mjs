@@ -4,9 +4,13 @@ import { chromium } from "playwright-core";
 import { generateCommentReply, resolveDeepseekConfig } from "./deepseek-client.mjs";
 
 const MIN_POST_COOLDOWN_MS = 4 * 60 * 60 * 1000; // 4 hours between posts per platform
-const MAX_POSTS_PER_24H = 2; // Max 2 posts per 24h per platform
+const MAX_POSTS_PER_DAY = 2; // Max 2 posts per Bishkek calendar day per platform
 const STATS_SYNC_COOLDOWN_MS = 60 * 60 * 1000; // Min 60 min between stats syncs
 const MAX_STATS_POSTS_PER_RUN = 8; // Max 8 recent posts per sync run
+
+function bishkekDateKey(tsMs) {
+  return new Date(tsMs + 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
 
 function randInt(min, max) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
@@ -72,6 +76,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
   const publishedIdsInMemory = new Set();
   const lastPublishedMsByPlatform = new Map();
   const lastSeenReplyCountByPost = new Map();
+  const lastRateLimitLogMs = new Map();
 
   function getProfileDir(platform) {
     const dir = path.join(store.profilesDir, platform);
@@ -261,9 +266,10 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       return `Защита от бана: пауза между постами 4 ч. Следующая публикация через ~${waitMin} мин.`;
     }
 
-    const last24h = recent.filter((ts) => now - ts < 24 * 60 * 60 * 1000);
-    if (last24h.length >= MAX_POSTS_PER_24H) {
-      return `Защита от бана: достигнут лимит ${MAX_POSTS_PER_24H} публикации за 24 ч для ${platform}.`;
+    const todayKey = bishkekDateKey(now);
+    const todayCount = recent.filter((ts) => bishkekDateKey(ts) === todayKey).length;
+    if (todayCount >= MAX_POSTS_PER_DAY) {
+      return `Защита от бана: достигнут лимит ${MAX_POSTS_PER_DAY} публикации за сегодня для ${platform}.`;
     }
     return null;
   }
@@ -387,7 +393,12 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
     // Hard safety rate limits checked BEFORE launching Chrome
     const limitError = checkPublishRateLimits(post.platform);
     if (limitError) {
-      store.addLog(`[${post.platform}] ${limitError}`, "warn");
+      const nowMs = Date.now();
+      const prevLog = lastRateLimitLogMs.get(post.platform) || 0;
+      if (nowMs - prevLog >= 15 * 60 * 1000) {
+        lastRateLimitLogMs.set(post.platform, nowMs);
+        store.addLog(`[${post.platform}] ${limitError}`, "warn");
+      }
       return { ok: false, rateLimited: true, message: limitError };
     }
 

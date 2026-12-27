@@ -69,14 +69,20 @@ export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeCh
         }
       }
 
-      // 2. Auto-publish ready posts whose scheduled time has arrived
+      // 2. Auto-publish ready posts whose scheduled time has arrived (oldest first)
       if (state.settings.autoPublish && !playwrightEngine.isBusy()) {
-        const due = state.posts.find(
-          (p) =>
-            p.platform === "threads" &&
-            p.status === "ready" &&
-            new Date(p.scheduledAt).getTime() + postJitterMs(p.id) <= now
-        );
+        const dueList = state.posts
+          .filter(
+            (p) =>
+              p.platform === "threads" &&
+              p.status === "ready" &&
+              new Date(p.scheduledAt).getTime() + postJitterMs(p.id) <= now
+          )
+          .sort(
+            (a, b) =>
+              new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime()
+          );
+        const due = dueList[0];
         if (due) {
           const result = await playwrightEngine.publishPost(due);
           if (result.rateLimited) {

@@ -327,6 +327,35 @@ export function createSupabaseSync() {
           ) {
             local.repliedComments = remotePw.repliedComments;
           }
+          if (Array.isArray(remotePw.pendingReplies)) {
+            if (!Array.isArray(local.pendingReplies)) local.pendingReplies = [];
+            if (local.pendingReplies.length === 0 && remotePw.pendingReplies.length > 0) {
+              local.pendingReplies = remotePw.pendingReplies.filter(
+                (r) => r && r.status !== "rejected"
+              );
+            } else {
+              const remoteById = new Map(remotePw.pendingReplies.map((r) => [r.id, r]));
+              for (let i = 0; i < local.pendingReplies.length; i++) {
+                const loc = local.pendingReplies[i];
+                const rem = remoteById.get(loc.id);
+                if (!rem) continue;
+                const locTs = loc.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
+                const remTs = rem.updatedAt ? new Date(rem.updatedAt).getTime() : 0;
+                if (
+                  loc.status === "pending" &&
+                  (rem.status === "approved" || rem.status === "rejected") &&
+                  remTs >= locTs
+                ) {
+                  local.pendingReplies[i] = {
+                    ...loc,
+                    status: rem.status,
+                    suggestedReply: rem.suggestedReply ?? loc.suggestedReply,
+                    updatedAt: rem.updatedAt || new Date().toISOString(),
+                  };
+                }
+              }
+            }
+          }
           let localIsNewer = false;
 
           for (const platform of ["instagram", "threads"]) {

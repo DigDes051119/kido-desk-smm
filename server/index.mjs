@@ -49,12 +49,14 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       .pushRuntimeState(sanitizeSettingsForCloud(s.settings), {
         ...s.playwrightState,
         repliedComments: (s.repliedComments || []).slice(0, 100),
+        pendingReplies: (s.pendingReplies || []).slice(0, 100),
       })
       .catch(() => {});
   }
 
   const playwrightEngine = createPlaywrightEngine(store, {
     onAuthRequired: (notif) => notifyWithSync(notif),
+    onReplyApprovalNeeded: (notif) => notifyWithSync(notif),
   });
   const scheduler = createScheduler(store, playwrightEngine, {
     onNotify: notifyWithSync,
@@ -318,6 +320,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
         .pushRuntimeState(sanitizeSettingsForCloud(fresh.settings), {
           ...fresh.playwrightState,
           repliedComments: (fresh.repliedComments || []).slice(0, 100),
+          pendingReplies: (fresh.pendingReplies || []).slice(0, 100),
         })
         .catch(() => {});
     }
@@ -387,6 +390,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       settings: sanitizeSettingsForClient(state.settings),
       playwrightState: state.playwrightState,
       repliedComments: (state.repliedComments || []).slice(0, 100),
+      pendingReplies: (state.pendingReplies || []).slice(0, 100),
     });
   });
 
@@ -406,6 +410,68 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     const result = await playwrightEngine.processAutoReplies({ maxToSend: 2 });
     syncRuntime();
     res.json(result);
+  });
+
+  app.post("/api/playwright/pending-replies/approve", async (req, res) => {
+    const { id, replyText } = req.body || {};
+    if (!id || typeof id !== "string") {
+      return res.status(400).json({ ok: false, message: "Не указан ID черновика" });
+    }
+    const patch = { status: "approved", error: null };
+    if (typeof replyText === "string" && replyText.trim()) {
+      patch.suggestedReply = replyText.trim();
+    }
+    const updated = store.updatePendingReply(id, patch);
+    if (!updated) {
+      return res.status(404).json({ ok: false, message: "Черновик не найден" });
+    }
+    const dismissedIds = store.dismissNotificationsByTitle(
+      "reply_approval",
+      `Одобрить ответ ИИ для @${updated.author}`
+    );
+    for (const nid of dismissedIds) {
+      supabaseSync.dismissNotification(nid).catch(() => {});
+    }
+    syncRuntime();
+
+    const result = await playwrightEngine.sendApprovedReply(id);
+    syncRuntime();
+    if (result.busy) {
+      return res.json({ ok: true, queued: true, message: result.message });
+    }
+    return res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post("/api/playwright/pending-replies/reject", (req, res) => {
+    const { id } = req.body || {};
+    if (!id || typeof id !== "string") {
+      return res.status(400).json({ ok: false, message: "Не указан ID черновика" });
+    }
+    const state = store.readState();
+    const target = (state.pendingReplies || []).find((r) => r.id === id);
+    if (!target) {
+      return res.status(404).json({ ok: false, message: "Черновик не найден" });
+    }
+    const key = `${target.postUrl}::${target.author}`;
+    store.recordRepliedComment({
+      id: key,
+      postUrl: target.postUrl,
+      parentPostUrl: target.parentPostUrl,
+      author: target.author,
+      commentText: String(target.commentText || "").slice(0, 240),
+      replyText: "(пропущено: отклонено админом)",
+    });
+    store.removePendingReply(id);
+    const dismissedIds = store.dismissNotificationsByTitle(
+      "reply_approval",
+      `Одобрить ответ ИИ для @${target.author}`
+    );
+    for (const nid of dismissedIds) {
+      supabaseSync.dismissNotification(nid).catch(() => {});
+    }
+    store.addLog(`[threads] Черновик ответа @${target.author} отклонён админом.`, "info");
+    syncRuntime();
+    return res.json({ ok: true });
   });
 
   app.post("/api/playwright/login", async (req, res) => {
@@ -440,6 +506,9 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     if (typeof b.autoReply === "boolean") {
       state.settings.autoReply = b.autoReply;
     }
+    if (typeof b.requireReplyApproval === "boolean") {
+      state.settings.requireReplyApproval = b.requireReplyApproval;
+    }
     if (b.maxRepliesPerHour !== undefined) {
       const n = Number(b.maxRepliesPerHour);
       if (Number.isFinite(n)) state.settings.maxRepliesPerHour = Math.min(20, Math.max(1, Math.round(n)));
@@ -463,6 +532,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       .pushRuntimeState(sanitizeSettingsForCloud(state.settings), {
         ...state.playwrightState,
         repliedComments: (state.repliedComments || []).slice(0, 100),
+        pendingReplies: (state.pendingReplies || []).slice(0, 100),
       })
       .catch(() => {});
     res.json({ settings: sanitizeSettingsForClient(state.settings) });

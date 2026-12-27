@@ -50,7 +50,69 @@ declare global {
       installUpdate?: () => void;
       onUpdateStatus?: (cb: (status: UpdateStatus) => void) => () => void;
     };
+    Capacitor?: {
+      isNativePlatform?: () => boolean;
+      Plugins?: {
+        LocalNotifications?: {
+          checkPermissions: () => Promise<{ display: string }>;
+          requestPermissions: () => Promise<{ display: string }>;
+          createChannel: (opts: {
+            id: string;
+            name: string;
+            description?: string;
+            importance?: number;
+            visibility?: number;
+            vibration?: boolean;
+          }) => Promise<void>;
+          schedule: (opts: {
+            notifications: Array<{
+              id: number;
+              title: string;
+              body: string;
+              channelId?: string;
+              extra?: Record<string, unknown>;
+            }>;
+          }) => Promise<void>;
+          addListener: (
+            eventName: "localNotificationActionPerformed",
+            listenerFunc: (event: {
+              notification?: { extra?: { type?: string } };
+            }) => void
+          ) => Promise<{ remove: () => void }>;
+        };
+      };
+    };
   }
+}
+
+const SEEN_NOTIF_KEY = "kido_seen_notif_ids";
+
+function loadSeenNotifIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(SEEN_NOTIF_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSeenNotifIds(ids: Set<string>) {
+  try {
+    const arr = Array.from(ids).slice(-200);
+    localStorage.setItem(SEEN_NOTIF_KEY, JSON.stringify(arr));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function notifNumericId(id: string): number {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) {
+    hash = (hash * 31 + id.charCodeAt(i)) | 0;
+  }
+  return Math.max(1, Math.abs(hash) % 2_000_000_000);
 }
 
 type NavSection =
@@ -88,7 +150,56 @@ export default function App() {
   const [creatingNew, setCreatingNew] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateStatus | null>(null);
-  const seenNotifIds = useRef<Set<string>>(new Set());
+  const seenNotifIds = useRef<Set<string>>(loadSeenNotifIds());
+
+  const deliverDeviceNotification = useCallback(
+    (n: StudioNotification) => {
+      if (n.dismissed || seenNotifIds.current.has(n.id)) return;
+      seenNotifIds.current.add(n.id);
+      saveSeenNotifIds(seenNotifIds.current);
+
+      const localNotifs = window.Capacitor?.Plugins?.LocalNotifications;
+      if (localNotifs) {
+        localNotifs
+          .schedule({
+            notifications: [
+              {
+                id: notifNumericId(n.id),
+                title: n.title,
+                body: n.body,
+                channelId: "kido-approvals",
+                extra: { type: n.type, notifId: n.id },
+              },
+            ],
+          })
+          .catch(() => {});
+        return;
+      }
+
+      if (isDesktop) {
+        // Electron main process already displays native Windows notifications
+        return;
+      }
+
+      if (
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted"
+      ) {
+        navigator.serviceWorker?.ready
+          .then((reg) =>
+            reg.showNotification(n.title, {
+              body: n.body,
+              icon: "/icon.svg",
+              tag: n.id,
+            })
+          )
+          .catch(() => {
+            new Notification(n.title, { body: n.body });
+          });
+      }
+    },
+    [isDesktop]
+  );
 
   useEffect(() => {
     let resetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -126,45 +237,83 @@ export default function App() {
       setPwStatus(pwRes);
 
       for (const n of notifRes.notifications) {
-        if (!n.dismissed && !seenNotifIds.current.has(n.id)) {
-          seenNotifIds.current.add(n.id);
-          if (
-            typeof Notification !== "undefined" &&
-            Notification.permission === "granted"
-          ) {
-            navigator.serviceWorker?.ready
-              .then((reg) =>
-                reg.showNotification(n.title, {
-                  body: n.body,
-                  icon: "/icon.svg",
-                  tag: n.id,
-                })
-              )
-              .catch(() => {
-                new Notification(n.title, { body: n.body });
-              });
-          }
-        }
+        deliverDeviceNotification(n);
       }
     } catch {
       // Ignore transient network errors when PC restarts
     } finally {
       setLoading(false);
     }
-  }, [section, range]);
+  }, [section, range, deliverDeviceNotification]);
 
   useEffect(() => {
-    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+    const localNotifs = window.Capacitor?.Plugins?.LocalNotifications;
+    let actionHandle: { remove: () => void } | null = null;
+
+    if (localNotifs) {
+      localNotifs
+        .createChannel({
+          id: "kido-approvals",
+          name: "Одобрения ИИ и напоминания",
+          description: "Уведомления о новых ответах ИИ, публикациях и 2FA",
+          importance: 5,
+          visibility: 1,
+          vibration: true,
+        })
+        .catch(() => {});
+
+      localNotifs
+        .checkPermissions()
+        .then((perm) => {
+          if (perm.display !== "granted") {
+            return localNotifs.requestPermissions();
+          }
+          return perm;
+        })
+        .catch(() => {});
+
+      localNotifs
+        .addListener("localNotificationActionPerformed", (ev) => {
+          const t = ev?.notification?.extra?.type;
+          if (t === "reply_approval") {
+            setSection("comments");
+          } else if (t === "auth_required") {
+            setSection("playwright");
+          } else {
+            setNotifOpen(true);
+          }
+        })
+        .then((handle) => {
+          actionHandle = handle;
+        })
+        .catch(() => {});
+    } else if (
+      !isDesktop &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "default"
+    ) {
       Notification.requestPermission().catch(() => {});
     }
+
+    const unsubRealtime = api.subscribeNotifications((notif) => {
+      deliverDeviceNotification(notif);
+      loadAll();
+    });
+
     loadAll();
     const timer = setInterval(loadAll, 30_000);
-    return () => clearInterval(timer);
-  }, [loadAll]);
+    return () => {
+      clearInterval(timer);
+      unsubRealtime();
+      actionHandle?.remove();
+    };
+  }, [loadAll, deliverDeviceNotification, isDesktop]);
 
   const activeNotifs = notifications.filter((n) => !n.dismissed);
   const authAlerts = activeNotifs.filter((n) => n.type === "auth_required");
-
+  const pendingApprovalCount = (pwStatus?.pendingReplies || []).filter(
+    (r) => r.status === "pending"
+  ).length;
   const isAdminSection = section.startsWith("admin_");
 
   const adminNavItems: Array<{ id: NavSection; label: string; Icon: typeof BarChart3 }> = [
@@ -175,7 +324,12 @@ export default function App() {
 
   const smmNavItems: Array<{ id: NavSection; label: string; Icon: typeof AtSign; badge?: number }> = [
     { id: "threads", label: "Threads", Icon: AtSign },
-    { id: "comments", label: "Комменты", Icon: MessageSquareText },
+    {
+      id: "comments",
+      label: "Комменты",
+      Icon: MessageSquareText,
+      badge: pendingApprovalCount > 0 ? pendingApprovalCount : undefined,
+    },
     {
       id: "playwright",
       label: "Playwright",
@@ -361,6 +515,18 @@ export default function App() {
             </div>
           )}
 
+          {pendingApprovalCount > 0 && section !== "comments" && (
+            <div className="m3-banner m3-banner-info">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                <MessageSquareText size={17} color="#007de4" />
+                Новых ответов ИИ на одобрение: <strong>{pendingApprovalCount}</strong>
+              </span>
+              <M3Button variant="filled" onClick={() => selectSection("comments")}>
+                Проверить и одобрить
+              </M3Button>
+            </div>
+          )}
+
           {isAdminSection ? (
             <KidoAdminPanel
               activeTab={sectionToAdminTab(section)}
@@ -462,6 +628,7 @@ export default function App() {
               loadAll();
             }}
             onOpenPlaywright={() => setSection("playwright")}
+            onOpenComments={() => selectSection("comments")}
           />
         )}
       </div>

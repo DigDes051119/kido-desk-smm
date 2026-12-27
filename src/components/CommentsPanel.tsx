@@ -5,6 +5,9 @@ import {
   ExternalLink,
   Search,
   Sparkles,
+  Check,
+  X,
+  Clock,
 } from "lucide-react";
 import { api } from "../api";
 import type { PlaywrightStatus } from "../types";
@@ -23,7 +26,14 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
   const [filter, setFilter] = useState<"all" | "replied" | "skipped">("all");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
+  const [actingId, setActingId] = useState<string | null>(null);
+  const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(null);
+
+  const pendingItems = useMemo(
+    () => (status?.pendingReplies || []).filter((r) => r.status !== "rejected"),
+    [status?.pendingReplies]
+  );
 
   const allComments = status?.repliedComments || [];
   const lastHourCount = useMemo(() => {
@@ -62,7 +72,9 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
       const res = await api.checkReplies();
       setMessage(
         res.message ||
-          `Проверка завершена: новых ответов отправлено — ${res.replied ?? 0}.`
+          (res.drafted
+            ? `Создано черновиков на одобрение: ${res.drafted}.`
+            : `Проверка завершена: новых ответов отправлено — ${res.replied ?? 0}.`)
       );
       await onRefresh();
     } catch (e) {
@@ -76,6 +88,39 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
     }
   }
 
+  async function handleApprove(id: string, fallbackText: string) {
+    const text = (draftEdits[id] ?? fallbackText).trim();
+    if (!text) {
+      setMessage("Текст ответа не может быть пустым.");
+      return;
+    }
+    setActingId(id);
+    setMessage(null);
+    try {
+      const res = await api.approvePendingReply(id, text);
+      setMessage(res.message || "Ответ одобрен и отправлен в Threads!");
+      await onRefresh();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Ошибка отправки ответа");
+    } finally {
+      setActingId(null);
+    }
+  }
+
+  async function handleReject(id: string) {
+    setActingId(id);
+    setMessage(null);
+    try {
+      await api.rejectPendingReply(id);
+      setMessage("Черновик отклонён.");
+      await onRefresh();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Ошибка отклонения");
+    } finally {
+      setActingId(null);
+    }
+  }
+
   const lastCheckLabel = status?.settings.lastCommentCheck
     ? new Date(status.settings.lastCommentCheck).toLocaleTimeString("ru-RU", {
         hour: "2-digit",
@@ -84,7 +129,9 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
     : "—";
 
   const modeLabel = status?.settings.autoReply
-    ? `Авто · ${status.settings.deepseekModel || "deepseek-flash"}`
+    ? status?.settings.requireReplyApproval !== false
+      ? `Одобрение · ${status.settings.deepseekModel || "deepseek-flash"}`
+      : `Авто · ${status.settings.deepseekModel || "deepseek-flash"}`
     : "Пауза";
 
   return (
@@ -143,6 +190,149 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
       </div>
 
       {message && <div className="m3-banner m3-banner-info">{message}</div>}
+
+      {/* Pending Approval Queue */}
+      {pendingItems.length > 0 && (
+        <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Clock size={17} color="#007de4" />
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 650, color: "var(--ink-primary)" }}>
+              Ждут одобрения ({pendingItems.length})
+            </h2>
+          </div>
+
+          {pendingItems.map((item) => {
+            const postLink = item.postUrl?.startsWith("http")
+              ? item.postUrl
+              : `https://www.threads.com${item.postUrl || ""}`;
+            const currentText = draftEdits[item.id] ?? item.suggestedReply;
+            const isWorking = actingId === item.id;
+            return (
+              <article
+                key={item.id}
+                className="m3-card"
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 12,
+                  border: "1.5px solid rgba(0, 125, 228, 0.25)",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: 15 }}>@{item.author}</strong>
+                    <M3Chip
+                      tone={
+                        item.status === "failed"
+                          ? "error"
+                          : item.status === "approved"
+                          ? "primary"
+                          : "warning"
+                      }
+                    >
+                      {item.status === "failed"
+                        ? "Ошибка отправки"
+                        : item.status === "approved"
+                        ? "Отправляется…"
+                        : "Ждёт одобрения"}
+                    </M3Chip>
+                    <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+                      {new Date(item.createdAt).toLocaleString("ru-RU", {
+                        day: "numeric",
+                        month: "short",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  </div>
+
+                  {item.postUrl && (
+                    <a
+                      href={postLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="m3-btn m3-btn-tonal"
+                      style={{ height: 32, padding: "0 12px", fontSize: 12, textDecoration: "none" }}
+                    >
+                      <ExternalLink size={13} />
+                      Открыть в Threads
+                    </a>
+                  )}
+                </div>
+
+                {item.error && (
+                  <div className="m3-banner m3-banner-error" style={{ padding: "8px 12px", fontSize: 12.5 }}>
+                    {item.error}
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    background: "var(--bg-pill-card)",
+                    borderRadius: 16,
+                    padding: "12px 14px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                  }}
+                >
+                  <span style={{ fontSize: 11, fontWeight: 700, color: "var(--ink-muted)", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+                    Комментарий зрителя
+                  </span>
+                  <div style={{ fontSize: 14, lineHeight: 1.45, color: "var(--ink-primary)", whiteSpace: "pre-wrap" }}>
+                    {item.commentText || "—"}
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: "#007de4", textTransform: "uppercase", letterSpacing: "0.03em", paddingLeft: 4 }}>
+                    Черновик ответа ИИ (можно отредактировать)
+                  </span>
+                  <textarea
+                    className="m3-textarea"
+                    rows={3}
+                    value={currentText}
+                    disabled={isWorking}
+                    onChange={(e) =>
+                      setDraftEdits((prev) => ({
+                        ...prev,
+                        [item.id]: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                  <M3Button
+                    variant="danger"
+                    disabled={isWorking}
+                    onClick={() => void handleReject(item.id)}
+                  >
+                    <X size={15} />
+                    Отклонить
+                  </M3Button>
+                  <M3Button
+                    variant="filled"
+                    disabled={isWorking || !currentText.trim()}
+                    onClick={() => void handleApprove(item.id, item.suggestedReply)}
+                  >
+                    <Check size={15} />
+                    {isWorking ? "Отправляю…" : "Одобрить и отправить"}
+                  </M3Button>
+                </div>
+              </article>
+            );
+          })}
+        </section>
+      )}
 
       <div className="filter-pill-row" style={{ flexWrap: "wrap", gap: 10 }}>
         <div className="filter-pill-group">

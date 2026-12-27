@@ -8,6 +8,7 @@ interface NotificationsDrawerProps {
   onClose: () => void;
   onDismiss: (id: string) => void;
   onOpenPlaywright: () => void;
+  onOpenComments: () => void;
 }
 
 export function NotificationsDrawer({
@@ -15,6 +16,7 @@ export function NotificationsDrawer({
   onClose,
   onDismiss,
   onOpenPlaywright,
+  onOpenComments,
 }: NotificationsDrawerProps) {
   const active = notifications.filter((n) => !n.dismissed);
 
@@ -58,6 +60,7 @@ export function NotificationsDrawer({
           ) : (
             active.map((n) => {
               const isAuth = n.type === "auth_required";
+              const isReplyApproval = n.type === "reply_approval";
               return (
                 <div
                   key={n.id}
@@ -66,8 +69,24 @@ export function NotificationsDrawer({
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     {isAuth && <AlertTriangle size={16} color="#dc2626" />}
-                    <M3Chip tone={isAuth ? "error" : n.type === "reminder_reel" ? "tertiary" : "primary"}>
-                      {isAuth ? "2FA / Вход" : n.type === "reminder_reel" ? "Reels (за 4 дн.)" : "Пост (за 3 дн.)"}
+                    <M3Chip
+                      tone={
+                        isAuth
+                          ? "error"
+                          : isReplyApproval
+                          ? "primary"
+                          : n.type === "reminder_reel"
+                          ? "tertiary"
+                          : "primary"
+                      }
+                    >
+                      {isAuth
+                        ? "2FA / Вход"
+                        : isReplyApproval
+                        ? "Одобрение ИИ"
+                        : n.type === "reminder_reel"
+                        ? "Reels (за 4 дн.)"
+                        : "Пост (за 3 дн.)"}
                     </M3Chip>
                     <span style={{ fontSize: 11.5, color: "var(--ink-muted)", marginLeft: "auto" }}>
                       {new Date(n.createdAt).toLocaleString("ru-RU")}
@@ -77,7 +96,18 @@ export function NotificationsDrawer({
                   <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-secondary)", lineHeight: 1.45 }}>
                     {n.body}
                   </p>
-                  <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                  <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
+                    {isReplyApproval && (
+                      <M3Button
+                        variant="filled"
+                        onClick={() => {
+                          onClose();
+                          onOpenComments();
+                        }}
+                      >
+                        Открыть и одобрить
+                      </M3Button>
+                    )}
                     {isAuth && (
                       <M3Button
                         variant="danger"
@@ -89,7 +119,7 @@ export function NotificationsDrawer({
                         Открыть Playwright
                       </M3Button>
                     )}
-                    <M3Button variant="yellow" onClick={() => onDismiss(n.id)}>
+                    <M3Button variant="tonal" onClick={() => onDismiss(n.id)}>
                       <Check size={14} />
                       Готово
                     </M3Button>

@@ -17,9 +17,11 @@ function defaultState() {
     posts: generateSeedContentPlan(),
     notifications: [],
     repliedComments: [],
+    pendingReplies: [],
     settings: {
       autoPublish: false,
       autoReply: true,
+      requireReplyApproval: true,
       replyIntervalMinutes: 55,
       maxRepliesPerHour: 6,
       maxRepliesPerPost: 10,
@@ -59,6 +61,9 @@ export function createStore(customDataDir) {
         ...parsed,
         repliedComments: Array.isArray(parsed.repliedComments)
           ? parsed.repliedComments
+          : [],
+        pendingReplies: Array.isArray(parsed.pendingReplies)
+          ? parsed.pendingReplies
           : [],
         settings: { ...defaultState().settings, ...(parsed.settings || {}) },
         playwrightState: {
@@ -107,10 +112,14 @@ export function createStore(customDataDir) {
   function createNotification({ type, title, body, postId = null, platform = null, priority = "normal" }) {
     const state = readState();
     const duplicate =
-      postId &&
-      state.notifications.find(
-        (n) => n.postId === postId && n.type === type && !n.dismissed
-      );
+      (postId &&
+        state.notifications.find(
+          (n) => n.postId === postId && n.type === type && !n.dismissed
+        )) ||
+      (type === "reply_approval" &&
+        state.notifications.find(
+          (n) => n.type === type && n.title === title && !n.dismissed
+        ));
     if (duplicate) return null;
 
     const notif = {
@@ -214,6 +223,84 @@ export function createStore(customDataDir) {
     return (state.repliedComments || []).some((r) => r.id === id);
   }
 
+  function hasHandledOrPendingComment(id) {
+    const state = readState();
+    return (
+      (state.repliedComments || []).some((r) => r.id === id) ||
+      (state.pendingReplies || []).some((r) => r.id === id)
+    );
+  }
+
+  function addPendingReply(entry) {
+    const state = readState();
+    if (!Array.isArray(state.pendingReplies)) state.pendingReplies = [];
+    const now = new Date().toISOString();
+    const existingIdx = state.pendingReplies.findIndex((r) => r.id === entry.id);
+    const nextItem = {
+      id: entry.id,
+      postUrl: entry.postUrl,
+      parentPostUrl: entry.parentPostUrl || "",
+      parentPostText: entry.parentPostText || "",
+      author: entry.author || "user",
+      commentText: entry.commentText || "",
+      suggestedReply: entry.suggestedReply || "",
+      status: entry.status || "pending",
+      error: entry.error ?? null,
+      createdAt: entry.createdAt || now,
+      updatedAt: now,
+    };
+    if (existingIdx !== -1) {
+      state.pendingReplies[existingIdx] = {
+        ...state.pendingReplies[existingIdx],
+        ...nextItem,
+      };
+    } else {
+      state.pendingReplies.unshift(nextItem);
+    }
+    state.pendingReplies = state.pendingReplies.slice(0, 100);
+    writeState(state);
+    return nextItem;
+  }
+
+  function updatePendingReply(id, patch) {
+    const state = readState();
+    if (!Array.isArray(state.pendingReplies)) state.pendingReplies = [];
+    const idx = state.pendingReplies.findIndex((r) => r.id === id);
+    if (idx === -1) return null;
+    state.pendingReplies[idx] = {
+      ...state.pendingReplies[idx],
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    writeState(state);
+    return state.pendingReplies[idx];
+  }
+
+  function removePendingReply(id) {
+    const state = readState();
+    if (!Array.isArray(state.pendingReplies)) return false;
+    const before = state.pendingReplies.length;
+    state.pendingReplies = state.pendingReplies.filter((r) => r.id !== id);
+    if (state.pendingReplies.length === before) return false;
+    writeState(state);
+    return true;
+  }
+
+  function dismissNotificationsByTitle(type, title) {
+    const state = readState();
+    const ids = [];
+    for (const n of state.notifications) {
+      if (n.type === type && n.title === title && !n.dismissed) {
+        n.dismissed = true;
+        ids.push(n.id);
+      }
+    }
+    if (ids.length > 0) {
+      writeState(state);
+    }
+    return ids;
+  }
+
   function recordRepliedComment(entry) {
     const state = readState();
     if (!Array.isArray(state.repliedComments)) state.repliedComments = [];
@@ -257,6 +344,11 @@ export function createStore(customDataDir) {
     createNotification,
     buildAnalytics,
     hasRepliedComment,
+    hasHandledOrPendingComment,
+    addPendingReply,
+    updatePendingReply,
+    removePendingReply,
+    dismissNotificationsByTitle,
     recordRepliedComment,
     countRepliesLastHour,
     countRepliesForPost,

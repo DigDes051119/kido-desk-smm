@@ -273,7 +273,24 @@ export function PlaywrightPanel({
             }
             style={{ width: 18, height: 18, accentColor: "#007de4" }}
           />
-          Автоответ на комментарии Threads (полный автомат)
+          Автоответ на комментарии Threads (DeepSeek)
+        </label>
+
+        <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", fontSize: 13.5, fontWeight: 500 }}>
+          <input
+            type="checkbox"
+            checked={status?.settings.requireReplyApproval !== false}
+            onChange={(e) =>
+              runAction(
+                () => api.updateSettings({ requireReplyApproval: e.target.checked }),
+                e.target.checked
+                  ? "Включено обязательное одобрение ответов ИИ перед отправкой."
+                  : "Ответы ИИ будут отправляться без ручного одобрения."
+              )
+            }
+            style={{ width: 18, height: 18, accentColor: "#007de4" }}
+          />
+          Требовать одобрение перед отправкой ответа ИИ
         </label>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>

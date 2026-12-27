@@ -70,7 +70,10 @@ async function downloadToTemp(url, targetDir) {
   return filePath;
 }
 
-export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
+export function createPlaywrightEngine(
+  store,
+  { onAuthRequired, onReplyApprovalNeeded } = {}
+) {
   let busy = false;
   const contexts = new Map();
   const publishedIdsInMemory = new Set();
@@ -879,7 +882,7 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
       const candidates = [];
       for (const item of discovered) {
         const key = `${item.postUrl}::${item.author}`;
-        if (store.hasRepliedComment(key)) continue;
+        if (store.hasHandledOrPendingComment(key)) continue;
         if (item.alreadyFollowedByOwn) {
           store.recordRepliedComment({
             id: key,
@@ -892,6 +895,98 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
           continue;
         }
         candidates.push(item);
+      }
+
+      const freshSettingsCheck = store.readState().settings;
+      const requireApproval = freshSettingsCheck.requireReplyApproval !== false;
+
+      if (requireApproval) {
+        const draftLimit = Math.max(maxToSend, 3);
+        const draftTargets = candidates.slice(0, draftLimit);
+        const remainingAfterDraft = Math.max(0, candidates.length - draftTargets.length);
+        const pendingParentsAfterDraft = new Set(
+          candidates.slice(draftLimit).map((c) => c.parentPostUrl)
+        );
+        let drafted = 0;
+
+        for (const item of draftTargets) {
+          const key = `${item.postUrl}::${item.author}`;
+          if (store.countRepliesForPost(item.parentPostUrl) >= maxPerPost) {
+            store.recordRepliedComment({
+              id: key,
+              postUrl: item.postUrl,
+              parentPostUrl: item.parentPostUrl,
+              author: item.author,
+              commentText: item.commentText.slice(0, 240),
+              replyText: `(пропущено: лимит ${maxPerPost} ответов на пост)`,
+            });
+            continue;
+          }
+
+          const gen = await generateCommentReply({
+            postText: item.parentPostText,
+            commentAuthor: item.author,
+            commentText: item.commentText,
+            settings: store.readState().settings,
+          });
+          if (!gen.ok) {
+            store.addLog(`[threads] DeepSeek ошибка для @${item.author}: ${gen.error}`, "error");
+            continue;
+          }
+
+          store.addPendingReply({
+            id: key,
+            postUrl: item.postUrl,
+            parentPostUrl: item.parentPostUrl,
+            parentPostText: item.parentPostText.slice(0, 700),
+            author: item.author,
+            commentText: item.commentText.slice(0, 400),
+            suggestedReply: gen.reply,
+            status: "pending",
+          });
+
+          const notif = store.createNotification({
+            type: "reply_approval",
+            platform: "threads",
+            postId: null,
+            priority: "high",
+            title: `Одобрить ответ ИИ для @${item.author}`,
+            body: `«${item.commentText.slice(0, 90)}» → «${gen.reply.slice(0, 120)}»`,
+          });
+          if (notif) onReplyApprovalNeeded?.(notif);
+          store.addLog(
+            `[threads] Черновик ответа @${item.author} отправлен на одобрение: «${gen.reply.slice(0, 90)}»`,
+            "info"
+          );
+          drafted++;
+        }
+
+        for (const [parentUrl, count] of scannedPostCounts.entries()) {
+          lastSeenReplyCountByPost.set(parentUrl, {
+            count,
+            fullyHandled: !pendingParentsAfterDraft.has(parentUrl),
+          });
+        }
+
+        await page.goto("https://www.threads.com/", { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => {});
+
+        const finalStateDraft = store.readState();
+        finalStateDraft.settings.lastCommentCheck = new Date().toISOString();
+        store.writeState(finalStateDraft);
+        if (drafted === 0 && draftTargets.length === 0) {
+          store.addLog(`[threads] Проверка комментариев: проверено ${checked}, новых без ответа не найдено.`);
+        }
+        return {
+          ok: true,
+          replied: 0,
+          drafted,
+          checked,
+          hasMorePending: remainingAfterDraft > 0,
+          message:
+            drafted > 0
+              ? `Создано черновиков на одобрение: ${drafted}. Подтвердите отправку во вкладке «Комменты».`
+              : `Проверено ${checked}, новых комментариев для одобрения нет.`,
+        };
       }
 
       const batchLimit = Math.min(maxToSend, hourlyLimit - sentLastHour);
@@ -921,64 +1016,6 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
             continue;
           }
 
-          await page.goto(`https://www.threads.com${item.postUrl}`, {
-            waitUntil: "domcontentloaded",
-            timeout: 30000,
-          });
-          await humanDelay(page, 2800, 4400);
-
-          const postText = await page.locator("body").innerText().catch(() => "");
-          const innerChallenge = looksLikeRestrictionOrChallenge(page.url(), postText);
-          if (innerChallenge) {
-            notifyAuthIssue("threads", innerChallenge, true);
-            break;
-          }
-
-          // Verify before "Связанные ветки" whether @kido_desk already replied after this comment
-          const alreadyRepliedHere = await page.evaluate((targetUrl) => {
-            let boundaryEl = null;
-            for (const el of Array.from(document.querySelectorAll("h1,h2,h3,span,div"))) {
-              if (el.children.length > 0) continue;
-              const t = (el.textContent || "").trim();
-              if (t === "Связанные ветки" || t === "Related threads") {
-                boundaryEl = el;
-                break;
-              }
-            }
-            const containers = Array.from(
-              document.querySelectorAll('[data-pressable-container="true"]')
-            );
-            let sawTarget = false;
-            for (const el of containers) {
-              if (
-                boundaryEl &&
-                (boundaryEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-              ) {
-                break;
-              }
-              if (el.querySelector(`a[href^="${targetUrl}"]`)) {
-                sawTarget = true;
-                continue;
-              }
-              if (sawTarget && el.querySelector('a[href^="/@kido_desk/post/"]')) {
-                return true;
-              }
-            }
-            return false;
-          }, item.postUrl);
-
-          if (alreadyRepliedHere) {
-            store.recordRepliedComment({
-              id: key,
-              postUrl: item.postUrl,
-              parentPostUrl: item.parentPostUrl,
-              author: item.author,
-              commentText: item.commentText.slice(0, 240),
-              replyText: "(пропущено: уже отвечено ранее)",
-            });
-            continue;
-          }
-
           const freshSettings = store.readState().settings;
           const gen = await generateCommentReply({
             postText: item.parentPostText,
@@ -991,44 +1028,21 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
             continue;
           }
 
-          const inlineEditor = page
-            .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
-            .last();
-          const hasVisibleEditor = await inlineEditor.isVisible().catch(() => false);
-
-          if (!hasVisibleEditor) {
-            const commentCard = page
-              .locator(`[data-pressable-container="true"]:has(a[href^="${item.postUrl}"])`)
-              .first();
-            const replyBtn = commentCard
-              .locator(
-                'div[role="button"]:has(title:text-is("Ответ")), div[role="button"]:has(title:text-is("Reply")), div[role="button"]:has-text("Ответ"), div[role="button"]:has-text("Ответить"), div[role="button"]:has-text("Комментировать"), div[role="button"]:has-text("Reply"), [aria-label="Ответ"], [aria-label="Ответить"], [aria-label="Комментировать"], [aria-label="Reply"]'
-              )
-              .first();
-            await replyBtn.click({ timeout: 10000 });
-            await humanDelay(page, 1300, 2300);
-          }
-
-          const editor = page
-            .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
-            .last();
-          await editor.waitFor({ state: "visible", timeout: 10000 });
-          await humanType(page, editor, gen.reply);
-
-          const postBtn = page
-            .locator(
-              '[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post"), button:has-text("Опубликовать"), button:has-text("Post"), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has(title:text-is("Ответ")), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has(title:text-is("Reply")), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has-text("Ответ")'
-            )
-            .last();
-          await humanDelay(page, 900, 1700);
-          await postBtn.click({ timeout: 10000 });
-          await humanDelay(page, 4000, 6200);
-
-          const afterText = await page.locator("body").innerText().catch(() => "");
-          const afterChallenge = looksLikeRestrictionOrChallenge(page.url(), afterText);
-          if (afterChallenge) {
-            notifyAuthIssue("threads", afterChallenge, true);
+          const sent = await postReplyOnThreads(page, item, gen.reply);
+          if (sent.challenge) {
+            notifyAuthIssue("threads", sent.challenge, true);
             break;
+          }
+          if (sent.alreadyReplied) {
+            store.recordRepliedComment({
+              id: key,
+              postUrl: item.postUrl,
+              parentPostUrl: item.parentPostUrl,
+              author: item.author,
+              commentText: item.commentText.slice(0, 240),
+              replyText: "(пропущено: уже отвечено ранее)",
+            });
+            continue;
           }
 
           store.recordRepliedComment({
@@ -1077,12 +1091,166 @@ export function createPlaywrightEngine(store, { onAuthRequired } = {}) {
     }
   }
 
+  async function postReplyOnThreads(page, item, replyText) {
+    await page.goto(`https://www.threads.com${item.postUrl}`, {
+      waitUntil: "domcontentloaded",
+      timeout: 30000,
+    });
+    await humanDelay(page, 2800, 4400);
+
+    const postText = await page.locator("body").innerText().catch(() => "");
+    const innerChallenge = looksLikeRestrictionOrChallenge(page.url(), postText);
+    if (innerChallenge) {
+      return { ok: false, challenge: innerChallenge };
+    }
+
+    // Verify before "Связанные ветки" whether @kido_desk already replied after this comment
+    const alreadyRepliedHere = await page.evaluate((targetUrl) => {
+      let boundaryEl = null;
+      for (const el of Array.from(document.querySelectorAll("h1,h2,h3,span,div"))) {
+        if (el.children.length > 0) continue;
+        const t = (el.textContent || "").trim();
+        if (t === "Связанные ветки" || t === "Related threads") {
+          boundaryEl = el;
+          break;
+        }
+      }
+      const containers = Array.from(
+        document.querySelectorAll('[data-pressable-container="true"]')
+      );
+      let sawTarget = false;
+      for (const el of containers) {
+        if (
+          boundaryEl &&
+          (boundaryEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        ) {
+          break;
+        }
+        if (el.querySelector(`a[href^="${targetUrl}"]`)) {
+          sawTarget = true;
+          continue;
+        }
+        if (sawTarget && el.querySelector('a[href^="/@kido_desk/post/"]')) {
+          return true;
+        }
+      }
+      return false;
+    }, item.postUrl);
+
+    if (alreadyRepliedHere) {
+      return { ok: false, alreadyReplied: true };
+    }
+
+    const inlineEditor = page
+      .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
+      .last();
+    const hasVisibleEditor = await inlineEditor.isVisible().catch(() => false);
+
+    if (!hasVisibleEditor) {
+      const commentCard = page
+        .locator(`[data-pressable-container="true"]:has(a[href^="${item.postUrl}"])`)
+        .first();
+      const replyBtn = commentCard
+        .locator(
+          'div[role="button"]:has(title:text-is("Ответ")), div[role="button"]:has(title:text-is("Reply")), div[role="button"]:has-text("Ответ"), div[role="button"]:has-text("Ответить"), div[role="button"]:has-text("Комментировать"), div[role="button"]:has-text("Reply"), [aria-label="Ответ"], [aria-label="Ответить"], [aria-label="Комментировать"], [aria-label="Reply"]'
+        )
+        .first();
+      await replyBtn.click({ timeout: 10000 });
+      await humanDelay(page, 1300, 2300);
+    }
+
+    const editor = page
+      .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
+      .last();
+    await editor.waitFor({ state: "visible", timeout: 10000 });
+    await humanType(page, editor, replyText);
+
+    const postBtn = page
+      .locator(
+        '[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post"), button:has-text("Опубликовать"), button:has-text("Post"), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has(title:text-is("Ответ")), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has(title:text-is("Reply")), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has-text("Ответ")'
+      )
+      .last();
+    await humanDelay(page, 900, 1700);
+    await postBtn.click({ timeout: 10000 });
+    await humanDelay(page, 4000, 6200);
+
+    const afterText = await page.locator("body").innerText().catch(() => "");
+    const afterChallenge = looksLikeRestrictionOrChallenge(page.url(), afterText);
+    if (afterChallenge) {
+      return { ok: false, challenge: afterChallenge };
+    }
+    return { ok: true };
+  }
+
+  async function sendApprovedReply(replyId) {
+    const state = store.readState();
+    const item = (state.pendingReplies || []).find((r) => r.id === replyId);
+    if (!item) {
+      return { ok: false, message: "Черновик не найден" };
+    }
+    const replyText = String(item.suggestedReply || "").trim();
+    if (!replyText) {
+      return { ok: false, message: "Текст ответа пуст" };
+    }
+    if (busy) {
+      return { ok: false, busy: true, message: "Playwright сейчас занят, ответ поставлен в очередь." };
+    }
+
+    busy = true;
+    try {
+      const page = await getActivePage("threads");
+      const sent = await postReplyOnThreads(page, item, replyText);
+      const key = `${item.postUrl}::${item.author}`;
+
+      if (sent.challenge) {
+        notifyAuthIssue("threads", sent.challenge, true);
+        store.updatePendingReply(replyId, { status: "failed", error: sent.challenge });
+        return { ok: false, authRequired: true, message: sent.challenge };
+      }
+
+      if (sent.alreadyReplied) {
+        store.recordRepliedComment({
+          id: key,
+          postUrl: item.postUrl,
+          parentPostUrl: item.parentPostUrl,
+          author: item.author,
+          commentText: item.commentText.slice(0, 240),
+          replyText: "(пропущено: уже отвечено ранее)",
+        });
+        store.removePendingReply(replyId);
+        return { ok: true, replied: 0, message: "На этот комментарий уже был ответ ранее." };
+      }
+
+      store.recordRepliedComment({
+        id: key,
+        postUrl: item.postUrl,
+        parentPostUrl: item.parentPostUrl,
+        author: item.author,
+        commentText: item.commentText.slice(0, 240),
+        replyText,
+      });
+      store.removePendingReply(replyId);
+      store.addLog(`[threads] Отправлен одобренный ответ @${item.author}: «${replyText.slice(0, 90)}»`, "info");
+
+      await page.goto("https://www.threads.com/", { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => {});
+      return { ok: true, replied: 1, message: `Ответ @${item.author} отправлен в Threads!` };
+    } catch (err) {
+      const msg = stripAnsi(err instanceof Error ? err.message : String(err));
+      store.updatePendingReply(replyId, { status: "failed", error: msg });
+      store.addLog(`[threads] Не удалось отправить одобренный ответ @${item.author}: ${msg}`, "error");
+      return { ok: false, message: msg };
+    } finally {
+      busy = false;
+    }
+  }
+
   return {
     openManualLogin,
     checkSession,
     publishPost,
     syncStats,
     processAutoReplies,
+    sendApprovedReply,
     openBrowser,
     isBrowserOpen,
     closeAll,

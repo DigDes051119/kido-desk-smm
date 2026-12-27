@@ -50,7 +50,7 @@ export interface PostCard {
 
 export interface StudioNotification {
   id: string;
-  type: "reminder_post" | "reminder_reel" | "auth_required";
+  type: "reminder_post" | "reminder_reel" | "auth_required" | "reply_approval";
   title: string;
   body: string;
   postId: string | null;
@@ -94,6 +94,20 @@ export interface RepliedComment {
   repliedAt: string;
 }
 
+export interface PendingReply {
+  id: string;
+  postUrl: string;
+  parentPostUrl: string;
+  parentPostText?: string;
+  author: string;
+  commentText: string;
+  suggestedReply: string;
+  status: "pending" | "approved" | "rejected" | "failed";
+  error?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PlaywrightStatus {
   busy: boolean;
   browserOpen?: {
@@ -103,6 +117,7 @@ export interface PlaywrightStatus {
   settings: {
     autoPublish: boolean;
     autoReply?: boolean;
+    requireReplyApproval?: boolean;
     replyIntervalMinutes?: number;
     maxRepliesPerHour?: number;
     maxRepliesPerPost?: number;
@@ -118,6 +133,7 @@ export interface PlaywrightStatus {
     logs: Array<{ id: string; level: string; message: string; at: string }>;
   };
   repliedComments?: RepliedComment[];
+  pendingReplies?: PendingReply[];
 }
 
 export type KidoUserPlan = "free" | "pro" | "max";

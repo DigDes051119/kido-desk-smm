@@ -111,6 +111,41 @@ export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeCh
         }
       }
 
+      // 2.5 Process approved AI comment replies (including approvals made from Android APK)
+      if (!playwrightEngine.isBusy()) {
+        const pendingList = Array.isArray(state.pendingReplies) ? state.pendingReplies : [];
+        const rejectedItem = pendingList.find((r) => r.status === "rejected");
+        if (rejectedItem) {
+          const key = `${rejectedItem.postUrl}::${rejectedItem.author}`;
+          if (!store.hasRepliedComment(key)) {
+            store.recordRepliedComment({
+              id: key,
+              postUrl: rejectedItem.postUrl,
+              parentPostUrl: rejectedItem.parentPostUrl,
+              author: rejectedItem.author,
+              commentText: String(rejectedItem.commentText || "").slice(0, 240),
+              replyText: "(пропущено: отклонено админом)",
+            });
+          }
+          store.removePendingReply(rejectedItem.id);
+          store.dismissNotificationsByTitle(
+            "reply_approval",
+            `Одобрить ответ ИИ для @${rejectedItem.author}`
+          );
+          onRuntimeChanged?.();
+        } else {
+          const approvedItem = pendingList.find((r) => r.status === "approved");
+          if (approvedItem) {
+            await playwrightEngine.sendApprovedReply(approvedItem.id);
+            store.dismissNotificationsByTitle(
+              "reply_approval",
+              `Одобрить ответ ИИ для @${approvedItem.author}`
+            );
+            onRuntimeChanged?.();
+          }
+        }
+      }
+
       // 3. Auto-reply to Threads comments via DeepSeek (quiet hours + randomized human intervals)
       if (state.settings.autoReply && !playwrightEngine.isBusy()) {
         if (!isNightTimeBishkek(now) && now >= nextReplyCheckAtMs) {

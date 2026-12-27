@@ -635,6 +635,9 @@ export const api = {
           repliedComments: Array.isArray(data?.playwright_state?.repliedComments)
             ? data.playwright_state.repliedComments
             : [],
+          pendingReplies: Array.isArray(data?.playwright_state?.pendingReplies)
+            ? data.playwright_state.pendingReplies
+            : [],
         };
       }
     ),
@@ -670,16 +673,91 @@ export const api = {
       180_000
     ),
   checkReplies: () =>
-    req<{ ok: boolean; replied?: number; checked?: number; message?: string }>(
+    req<{ ok: boolean; replied?: number; drafted?: number; checked?: number; message?: string }>(
       "/api/playwright/check-replies",
       {
         method: "POST",
       },
       180_000
     ),
+  approvePendingReply: (id: string, replyText: string) =>
+    withCloudFallback(
+      () =>
+        req<{ ok: boolean; queued?: boolean; replied?: number; message?: string }>(
+          "/api/playwright/pending-replies/approve",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id, replyText }),
+          },
+          120_000
+        ),
+      async () => {
+        const { data, error } = await sb
+          .from("smm_runtime_state")
+          .select("playwright_state")
+          .eq("id", "default")
+          .single();
+        if (error || !data) throw new Error(error?.message || "Не удалось прочитать состояние");
+        const pwState = data.playwright_state || {};
+        const list = Array.isArray(pwState.pendingReplies) ? pwState.pendingReplies : [];
+        const now = new Date().toISOString();
+        const nextList = list.map((r: { id: string }) =>
+          r.id === id
+            ? { ...r, status: "approved", suggestedReply: replyText, updatedAt: now, error: null }
+            : r
+        );
+        const { error: updErr } = await sb
+          .from("smm_runtime_state")
+          .update({
+            playwright_state: { ...pwState, pendingReplies: nextList },
+            updated_at: now,
+          })
+          .eq("id", "default");
+        if (updErr) throw new Error(updErr.message);
+        return {
+          ok: true,
+          queued: true,
+          message: "Одобрено! ПК отправит ответ в Threads в течение минуты.",
+        };
+      }
+    ),
+  rejectPendingReply: (id: string) =>
+    withCloudFallback(
+      () =>
+        req<{ ok: boolean }>("/api/playwright/pending-replies/reject", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id }),
+        }),
+      async () => {
+        const { data, error } = await sb
+          .from("smm_runtime_state")
+          .select("playwright_state")
+          .eq("id", "default")
+          .single();
+        if (error || !data) throw new Error(error?.message || "Не удалось прочитать состояние");
+        const pwState = data.playwright_state || {};
+        const list = Array.isArray(pwState.pendingReplies) ? pwState.pendingReplies : [];
+        const now = new Date().toISOString();
+        const nextList = list.map((r: { id: string }) =>
+          r.id === id ? { ...r, status: "rejected", updatedAt: now } : r
+        );
+        const { error: updErr } = await sb
+          .from("smm_runtime_state")
+          .update({
+            playwright_state: { ...pwState, pendingReplies: nextList },
+            updated_at: now,
+          })
+          .eq("id", "default");
+        if (updErr) throw new Error(updErr.message);
+        return { ok: true };
+      }
+    ),
   updateSettings: (settings: {
     autoPublish?: boolean;
     autoReply?: boolean;
+    requireReplyApproval?: boolean;
     maxRepliesPerHour?: number;
     maxRepliesPerPost?: number;
     replyIntervalMinutes?: number;
@@ -844,5 +922,23 @@ export const api = {
       }
       return { deleted: true };
     }
+  },
+
+  subscribeNotifications: (onInsert: (notif: StudioNotification) => void): (() => void) => {
+    const channel = sb
+      .channel("smm-notifications-live")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "smm_notifications" },
+        (payload) => {
+          if (payload.new && typeof payload.new === "object") {
+            onInsert(rowToNotif(payload.new as Record<string, unknown>));
+          }
+        }
+      )
+      .subscribe();
+    return () => {
+      sb.removeChannel(channel).catch(() => {});
+    };
   },
 };

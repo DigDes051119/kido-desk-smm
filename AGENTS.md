@@ -20,9 +20,11 @@ npm.cmd run release:exe    # build:web + electron-builder --win nsis --publish a
 
 - **`src/`** — React 19 + TypeScript + Vite frontend (Material Design 3 in `src/theme/m3.css`)
   - `App.tsx`, `main.tsx`, `api.ts`, `types.ts`
-  - `components/`: `CalendarBoard.tsx`, `M3Components.tsx`, `NotificationsDrawer.tsx`, `PlaywrightPanel.tsx`, `PostDetailSheet.tsx`
+  - `components/`: `KidoAdminPanel.tsx`, `CalendarBoard.tsx`, `CommentsPanel.tsx`, `M3Components.tsx`, `NotificationsDrawer.tsx`, `PlaywrightPanel.tsx`, `PostDetailSheet.tsx`
+- **`api/`** — Vercel serverless proxy (`kido-admin/[...path].mjs`) for APK/PWA access to Kido Desk admin endpoints
 - **`server/`** — Express 5 backend (ESM `.mjs`)
   - `index.mjs`: HTTP API server (port `4789`), serves `dist/`, `/api`, `/media`
+  - `kido-admin.mjs`: Kido Desk Admin client (`kido-desk.com.kg` cookie session + direct Kido Desk Supabase RPC fallback)
   - `playwright-engine.mjs`: `playwright-core` automation using system Google Chrome with persistent profile
   - `scheduler.mjs`: reminder/scheduling logic (3 days before post, 4 days before Reels, re-login/2FA alerts)
   - `store.mjs`: local persistence

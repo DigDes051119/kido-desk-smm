@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
-  Instagram,
+  BarChart3,
+  Send,
+  Users,
   AtSign,
   Bot,
   AlertTriangle,
@@ -19,6 +21,7 @@ import type {
   PostCard,
   StudioNotification,
 } from "./types";
+import { KidoAdminPanel, type AdminSubTab } from "./components/KidoAdminPanel";
 import { CalendarBoard } from "./components/CalendarBoard";
 import { PostDetailSheet } from "./components/PostDetailSheet";
 import { PlaywrightPanel } from "./components/PlaywrightPanel";
@@ -50,11 +53,30 @@ declare global {
   }
 }
 
-type NavSection = "instagram" | "threads" | "comments" | "playwright";
+type NavSection =
+  | "admin_analytics"
+  | "admin_funnel"
+  | "admin_users"
+  | "threads"
+  | "comments"
+  | "playwright";
+
+function sectionToAdminTab(section: NavSection): AdminSubTab {
+  if (section === "admin_funnel") return "funnel";
+  if (section === "admin_users") return "users";
+  return "analytics";
+}
+
+function adminTabToSection(tab: AdminSubTab): NavSection {
+  if (tab === "funnel") return "admin_funnel";
+  if (tab === "users") return "admin_users";
+  return "admin_analytics";
+}
 
 export default function App() {
   const isDesktop = Boolean(window.kidoDesktop?.isDesktop);
-  const [section, setSection] = useState<NavSection>("threads");
+  const [section, setSection] = useState<NavSection>("admin_analytics");
+  const [lastAdminTab, setLastAdminTab] = useState<AdminSubTab>("analytics");
   const [range, setRange] = useState<"week" | "month">("week");
   const [posts, setPosts] = useState<PostCard[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
@@ -143,7 +165,15 @@ export default function App() {
   const activeNotifs = notifications.filter((n) => !n.dismissed);
   const authAlerts = activeNotifs.filter((n) => n.type === "auth_required");
 
-  const navItems: Array<{ id: NavSection; label: string; Icon: typeof Instagram; badge?: number }> = [
+  const isAdminSection = section.startsWith("admin_");
+
+  const adminNavItems: Array<{ id: NavSection; label: string; Icon: typeof BarChart3 }> = [
+    { id: "admin_analytics", label: "Аналитика", Icon: BarChart3 },
+    { id: "admin_funnel", label: "Воронка", Icon: Send },
+    { id: "admin_users", label: "Люди", Icon: Users },
+  ];
+
+  const smmNavItems: Array<{ id: NavSection; label: string; Icon: typeof AtSign; badge?: number }> = [
     { id: "threads", label: "Threads", Icon: AtSign },
     { id: "comments", label: "Комменты", Icon: MessageSquareText },
     {
@@ -153,6 +183,13 @@ export default function App() {
       badge: authAlerts.length > 0 ? authAlerts.length : undefined,
     },
   ];
+
+  function selectSection(next: NavSection) {
+    if (next.startsWith("admin_")) {
+      setLastAdminTab(sectionToAdminTab(next));
+    }
+    setSection(next);
+  }
 
   function openNewPost() {
     setSelectedPost(null);
@@ -166,7 +203,7 @@ export default function App() {
         <header className="desktop-titlebar">
           <div className="desktop-titlebar-brand">
             <img src="/icon.svg" alt="" className="desktop-titlebar-logo" aria-hidden="true" />
-            <span>Kido Desk · SMM Studio v{__APP_VERSION__}</span>
+            <span>Kido Desk · Панель управления v{__APP_VERSION__}</span>
           </div>
           <div className="desktop-win-controls">
             <button
@@ -206,18 +243,32 @@ export default function App() {
             </div>
             <div>
               <div className="m3-brand-title">Kido Desk</div>
-              <div className="m3-brand-sub">SMM Studio · v{__APP_VERSION__}</div>
+              <div className="m3-brand-sub">Панель управления · v{__APP_VERSION__}</div>
             </div>
           </div>
 
-          <div className="m3-nav-section-label">Разделы</div>
+          <div className="m3-nav-section-label">Проект Kido Desk</div>
 
-          {navItems.map(({ id, label, Icon, badge }) => (
+          {adminNavItems.map(({ id, label, Icon }) => (
             <button
               key={id}
               type="button"
               className={`m3-nav-item ${section === id ? "active" : ""}`}
-              onClick={() => setSection(id)}
+              onClick={() => selectSection(id)}
+            >
+              <Icon size={18} strokeWidth={2} />
+              <span>{label}</span>
+            </button>
+          ))}
+
+          <div className="m3-nav-section-label">SMM · Threads</div>
+
+          {smmNavItems.map(({ id, label, Icon, badge }) => (
+            <button
+              key={id}
+              type="button"
+              className={`m3-nav-item ${section === id ? "active" : ""}`}
+              onClick={() => selectSection(id)}
             >
               <Icon size={18} strokeWidth={2} />
               <span>{label}</span>
@@ -310,7 +361,12 @@ export default function App() {
             </div>
           )}
 
-          {section === "playwright" ? (
+          {isAdminSection ? (
+            <KidoAdminPanel
+              activeTab={sectionToAdminTab(section)}
+              onTabChange={(tab) => selectSection(adminTabToSection(tab))}
+            />
+          ) : section === "playwright" ? (
             <PlaywrightPanel
               status={pwStatus}
               analytics={analytics}
@@ -320,7 +376,7 @@ export default function App() {
             <CommentsPanel status={pwStatus} onRefresh={loadAll} />
           ) : (
             <CalendarBoard
-              platform={section}
+              platform="threads"
               range={range}
               onRangeChange={setRange}
               posts={posts}
@@ -340,12 +396,21 @@ export default function App() {
 
         {/* Mobile Floating White Capsule Bottom Bar */}
         <nav className="m3-bottom-nav" aria-label="Разделы">
-          {navItems.map(({ id, label, Icon, badge }) => (
+          <button
+            type="button"
+            className={`m3-bottom-nav-item ${isAdminSection ? "active" : ""}`}
+            onClick={() => selectSection(adminTabToSection(lastAdminTab))}
+          >
+            <BarChart3 size={19} strokeWidth={isAdminSection ? 2.2 : 1.9} />
+            <span className="nav-label">Админ</span>
+          </button>
+
+          {smmNavItems.map(({ id, label, Icon, badge }) => (
             <button
               key={id}
               type="button"
               className={`m3-bottom-nav-item ${section === id ? "active" : ""}`}
-              onClick={() => setSection(id)}
+              onClick={() => selectSection(id)}
             >
               <Icon size={19} strokeWidth={section === id ? 2.2 : 1.9} />
               <span className="nav-label">{label}</span>
@@ -353,14 +418,16 @@ export default function App() {
             </button>
           ))}
 
-          <button
-            type="button"
-            className="m3-bottom-nav-add"
-            onClick={openNewPost}
-            aria-label="Добавить публикацию"
-          >
-            <Plus size={21} strokeWidth={2.5} />
-          </button>
+          {section === "threads" && (
+            <button
+              type="button"
+              className="m3-bottom-nav-add"
+              onClick={openNewPost}
+              aria-label="Добавить публикацию"
+            >
+              <Plus size={21} strokeWidth={2.5} />
+            </button>
+          )}
         </nav>
 
         {/* Post Detail / Create Modal */}

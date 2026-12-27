@@ -123,9 +123,9 @@ if (!gotLock) {
       height: 820,
       minWidth: 400,
       minHeight: 680,
-      title: "Kido Desk SMM Studio",
+      title: "Kido Desk · Панель управления",
       icon: path.join(__dirname, "icon.ico"),
-      backgroundColor: "#CED6E2",
+      backgroundColor: "#E9F0FB",
       frame: false,
       autoHideMenuBar: true,
       show: false,
@@ -165,10 +165,10 @@ if (!gotLock) {
   function createTray() {
     const icon = nativeImage.createFromPath(path.join(__dirname, "tray-icon.png"));
     tray = new Tray(icon);
-    tray.setToolTip("Kido Desk SMM Studio");
+    tray.setToolTip("Kido Desk · Панель управления");
     const contextMenu = Menu.buildFromTemplate([
       {
-        label: "Открыть Kido Desk SMM Studio",
+        label: "Открыть Kido Desk",
         click: () => {
           if (mainWindow) {
             mainWindow.show();

@@ -94,22 +94,23 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
     >
       <header className="studio-header">
         <div>
-          <h1 className="editorial-greeting">
-            Комменты <em>Threads,</em>
-            <br />
-            Ответы ИИ
-          </h1>
+          <h1 className="kido-page-title">Комменты · Ответы ИИ</h1>
           <p className="studio-subtitle">
-            Комментарии зрителей и автоматические ответы DeepSeek (синхронизируется с Android)
+            Комментарии зрителей и автоответы DeepSeek (синхронизация с Android)
           </p>
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <M3Button variant="outlined" onClick={onRefresh} disabled={busy}>
-            <RefreshCw size={15} />
-            Обновить
-          </M3Button>
-          <M3Button variant="yellow" onClick={handleCheckNow} disabled={busy}>
+          <button
+            type="button"
+            className="kido-refresh-btn"
+            onClick={onRefresh}
+            disabled={busy}
+            aria-label="Обновить"
+          >
+            <RefreshCw size={18} className={busy ? "kido-spin" : ""} />
+          </button>
+          <M3Button variant="filled" onClick={handleCheckNow} disabled={busy}>
             <Sparkles size={15} />
             Проверить сейчас
           </M3Button>

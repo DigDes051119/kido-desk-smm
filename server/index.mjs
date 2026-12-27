@@ -10,6 +10,7 @@ import { createStore } from "./store.mjs";
 import { createPlaywrightEngine } from "./playwright-engine.mjs";
 import { createScheduler } from "./scheduler.mjs";
 import { createSupabaseSync } from "./supabase-sync.mjs";
+import { createKidoAdminClient } from "./kido-admin.mjs";
 import { resolveDeepseekConfig, maskKey } from "./deepseek-client.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +32,7 @@ function getLanIps() {
 export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   const store = createStore(dataDir);
   const supabaseSync = createSupabaseSync();
+  const kidoAdmin = createKidoAdminClient();
 
   const notifyWithSync = (notif) => {
     supabaseSync.pushNotification(notif).catch(() => {});
@@ -464,6 +466,48 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       })
       .catch(() => {});
     res.json({ settings: sanitizeSettingsForClient(state.settings) });
+  });
+
+  // ---- Kido Desk Admin Panel ----
+  app.get("/api/kido-admin/overview", async (_req, res) => {
+    try {
+      const data = await kidoAdmin.getOverview();
+      res.json(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.get("/api/kido-admin/funnel", async (_req, res) => {
+    try {
+      const data = await kidoAdmin.getFunnel();
+      res.json(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.post("/api/kido-admin/funnel/run", async (req, res) => {
+    try {
+      const result = await kidoAdmin.runFunnel(req.body || {});
+      res.status(result.status).json(result.data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.patch("/api/kido-admin/users/:id/plan", async (req, res) => {
+    try {
+      const plan = req.body?.plan;
+      const data = await kidoAdmin.setUserPlan(req.params.id, plan);
+      res.json(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: message });
+    }
   });
 
   // ---- Serve built React / Material Design 3 frontend ----

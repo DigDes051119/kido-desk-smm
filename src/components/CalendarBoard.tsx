@@ -182,24 +182,15 @@ export function CalendarBoard({
 
   return (
     <div key={`${platform}-${range}`} className="view-animate" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      {/* Editorial Display Greeting */}
+      {/* Header */}
       <header className="studio-header">
         <div>
-          <h1 className="editorial-greeting">
-            {platform === "instagram" ? (
-              <>
-                Контент <em>Instagram,</em>
-                <br />
-                План публикаций
-              </>
-            ) : (
-              <>
-                Тексты <em>Threads,</em>
-                <br />
-                План публикаций
-              </>
-            )}
+          <h1 className="kido-page-title">
+            {platform === "instagram" ? "Instagram · Контент-план" : "Threads · Контент-план"}
           </h1>
+          <p className="studio-subtitle">
+            План публикаций, черновики и статус автопостинга
+          </p>
         </div>
 
         {pStats && (

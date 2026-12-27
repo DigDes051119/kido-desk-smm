@@ -100,19 +100,20 @@ export function PlaywrightPanel({
     <div className="view-animate" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <header className="studio-header">
         <div>
-          <h1 className="editorial-greeting">
-            Движок <em>Playwright,</em>
-            <br />
-            Сессии и Chrome
-          </h1>
+          <h1 className="kido-page-title">Playwright · Автоматизация</h1>
           <p className="studio-subtitle">
             Локальная авторизация, проверка 2FA и синхронизация с Android
           </p>
         </div>
-        <M3Button variant="outlined" onClick={onRefresh} disabled={busy}>
-          <RefreshCw size={15} />
-          Обновить
-        </M3Button>
+        <button
+          type="button"
+          className="kido-refresh-btn"
+          onClick={onRefresh}
+          disabled={busy}
+          aria-label="Обновить"
+        >
+          <RefreshCw size={18} className={busy ? "kido-spin" : ""} />
+        </button>
       </header>
 
       {message && <div className="m3-banner m3-banner-info">{message}</div>}
@@ -206,7 +207,7 @@ export function PlaywrightPanel({
                   : "Автопубликация по расписанию выключена."
               )
             }
-            style={{ width: 18, height: 18, accentColor: "#111318" }}
+            style={{ width: 18, height: 18, accentColor: "#007de4" }}
           />
           Автопубликация готовых карточек
         </label>
@@ -270,7 +271,7 @@ export function PlaywrightPanel({
                   : "Автоответ на комментарии Threads поставлен на паузу."
               )
             }
-            style={{ width: 18, height: 18, accentColor: "#111318" }}
+            style={{ width: 18, height: 18, accentColor: "#007de4" }}
           />
           Автоответ на комментарии Threads (полный автомат)
         </label>

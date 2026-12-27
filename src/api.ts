@@ -1,6 +1,12 @@
 import { createClient } from "@supabase/supabase-js";
 import type {
   AnalyticsSummary,
+  KidoAdminFunnelResponse,
+  KidoAdminOverviewResponse,
+  KidoAdminUser,
+  KidoFunnelRunPayload,
+  KidoFunnelRunResponse,
+  KidoUserPlan,
   Platform,
   PlaywrightStatus,
   PostCard,
@@ -15,9 +21,152 @@ const SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlhbHZtZXVxeG1lZm1meGFoZHZkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTgwNDAyOTksImV4cCI6MjExMzYxNjI5OX0.w_TvphtZxeCewlNesO_W9yMekGBUbYv0pebnorIVFYQ";
 const BUCKET = "smm-media";
 
+const KIDO_SUPABASE_URL = "https://jviuszguhthelxwvkzkd.supabase.co";
+const KIDO_SUPABASE_ANON_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp2aXVzemd1aHRoZWx4d3ZremtkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY3NTIxOTEsImV4cCI6MjExMjMyODE5MX0.ww6eGSgYxuYhxh0Z385lfC-3eI6STMcVSXaWMumvJmY";
+const KIDO_ADMIN_DB_SECRET = "kido_adm_051119_Dk_sec";
+const BISHKEK_OFFSET_MS = 6 * 60 * 60 * 1000;
+
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
+
+const kidoSb = createClient(KIDO_SUPABASE_URL, KIDO_SUPABASE_ANON_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false },
+});
+
+function toBishkekDateKey(date: Date | string): string {
+  const ms = typeof date === "string" ? Date.parse(date) : date.getTime();
+  return new Date(ms + BISHKEK_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function formatDayLabel(dateKey: string): string {
+  const [, month, day] = dateKey.split("-");
+  return `${day}.${month}`;
+}
+
+function buildKidoOverviewFromCloud(
+  users: KidoAdminUser[],
+  visits: Array<{
+    visitor_id: string;
+    path: string;
+    device: string;
+    os: string;
+    browser: string;
+    referrer: string | null;
+    created_at: string;
+  }>,
+  listings: Array<{
+    id: string;
+    type: "ad" | "service";
+    status: "active" | "draft" | "archived";
+    location: string | null;
+    created_at: string;
+    category: { name: string } | { name: string }[] | null;
+  }>
+): KidoAdminOverviewResponse {
+  const cityCounts = new Map<string, number>();
+  for (const u of users) {
+    const c = u.city?.trim() || "Не указан";
+    cityCounts.set(c, (cityCounts.get(c) ?? 0) + 1);
+  }
+  for (const l of listings) {
+    if (l.location?.trim()) {
+      const c = l.location.trim();
+      cityCounts.set(c, (cityCounts.get(c) ?? 0) + 1);
+    }
+  }
+  const citiesBreakdown = Array.from(cityCounts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6);
+
+  const catCounts = new Map<string, number>();
+  for (const l of listings) {
+    const catName = Array.isArray(l.category) ? l.category[0]?.name : l.category?.name;
+    const label = catName || "Другое";
+    catCounts.set(label, (catCounts.get(label) ?? 0) + 1);
+  }
+  const categoriesBreakdown = Array.from(catCounts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6);
+
+  const dailyActivity: Array<{ label: string; users: number; listings: number }> = [];
+  for (let i = 6; i >= 0; i--) {
+    const key = toBishkekDateKey(new Date(Date.now() - i * 24 * 60 * 60 * 1000));
+    dailyActivity.push({
+      label: formatDayLabel(key),
+      users: users.filter((u) => toBishkekDateKey(u.created_at) === key).length,
+      listings: listings.filter((l) => toBishkekDateKey(l.created_at) === key).length,
+    });
+  }
+
+  const countBy = (key: "device" | "os" | "browser" | "path" | "referrer", unique = true) => {
+    const map = new Map<string, Set<string> | number>();
+    for (const v of visits) {
+      const k = (v[key] as string | null) || (key === "referrer" ? "Прямой заход" : "—");
+      if (unique) {
+        const s = (map.get(k) as Set<string>) ?? new Set<string>();
+        s.add(v.visitor_id);
+        map.set(k, s);
+      } else {
+        map.set(k, ((map.get(k) as number) ?? 0) + 1);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([name, val]) => ({ name, count: typeof val === "number" ? val : val.size }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+  };
+
+  const todayKey = toBishkekDateKey(new Date());
+  const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const uniq = (arr: typeof visits) => new Set(arr.map((v) => v.visitor_id)).size;
+
+  const dailyVisits: Array<{ label: string; visitors: number; views: number }> = [];
+  for (let i = 6; i >= 0; i--) {
+    const key = toBishkekDateKey(new Date(Date.now() - i * 24 * 60 * 60 * 1000));
+    const dayVisits = visits.filter((v) => toBishkekDateKey(v.created_at) === key);
+    dailyVisits.push({
+      label: formatDayLabel(key),
+      visitors: uniq(dayVisits),
+      views: dayVisits.length,
+    });
+  }
+
+  return {
+    analytics: {
+      traffic: {
+        visitorsToday: uniq(visits.filter((v) => toBishkekDateKey(v.created_at) === todayKey)),
+        visitors7d: uniq(visits.filter((v) => new Date(v.created_at).getTime() >= weekAgo)),
+        visitors30d: uniq(visits),
+        pageviews30d: visits.length,
+        devices: countBy("device"),
+        os: countBy("os"),
+        browsers: countBy("browser"),
+        topPages: countBy("path", false),
+        referrers: countBy("referrer"),
+        dailyVisits,
+      },
+      totalUsers: users.length,
+      freeUsers: users.filter((u) => !u.plan || u.plan === "free").length,
+      proUsers: users.filter((u) => u.plan === "pro").length,
+      maxUsers: users.filter((u) => u.plan === "max").length,
+      totalListings: listings.length,
+      activeListings: listings.filter((l) => l.status === "active").length,
+      draftListings: listings.filter((l) => l.status === "draft").length,
+      archivedListings: listings.filter((l) => l.status === "archived").length,
+      adsCount: listings.filter((l) => l.type === "ad").length,
+      servicesCount: listings.filter((l) => l.type === "service").length,
+      totalViews: 0,
+      citiesBreakdown,
+      categoriesBreakdown,
+      dailyActivity,
+    },
+    users,
+  };
+}
 
 export function getApiBase(): string {
   const custom = localStorage.getItem(BASE_KEY)?.trim();
@@ -546,4 +695,103 @@ export const api = {
     req<{ port: number; lanIps: string[]; primaryUrl: string; dataDir: string }>(
       "/api/server-info"
     ),
+
+  getKidoAdminOverview: async (): Promise<KidoAdminOverviewResponse> => {
+    try {
+      return await req<KidoAdminOverviewResponse>("/api/kido-admin/overview", undefined, 12_000);
+    } catch {
+      const since30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      const [usersRes, visitsRes, listingsRes] = await Promise.all([
+        kidoSb.rpc("admin_get_users", { p_secret: KIDO_ADMIN_DB_SECRET }),
+        kidoSb.rpc("admin_get_visits", { p_secret: KIDO_ADMIN_DB_SECRET, p_since: since30 }),
+        kidoSb
+          .from("listings")
+          .select("id, type, status, location, created_at, category:categories(name)"),
+      ]);
+      if (usersRes.error || listingsRes.error) {
+        throw new Error(
+          usersRes.error?.message ||
+            listingsRes.error?.message ||
+            "Не удалось загрузить аналитику Kido Desk"
+        );
+      }
+      return buildKidoOverviewFromCloud(
+        (usersRes.data ?? []) as KidoAdminUser[],
+        (visitsRes.data ?? []) as Array<{
+          visitor_id: string;
+          path: string;
+          device: string;
+          os: string;
+          browser: string;
+          referrer: string | null;
+          created_at: string;
+        }>,
+        (listingsRes.data ?? []) as unknown as Array<{
+          id: string;
+          type: "ad" | "service";
+          status: "active" | "draft" | "archived";
+          location: string | null;
+          created_at: string;
+          category: { name: string } | { name: string }[] | null;
+        }>
+      );
+    }
+  },
+
+  getKidoAdminFunnel: async (): Promise<KidoAdminFunnelResponse> => {
+    try {
+      return await req<KidoAdminFunnelResponse>("/api/kido-admin/funnel", undefined, 12_000);
+    } catch {
+      const { data, error } = await kidoSb.rpc("admin_get_funnel_overview", {
+        p_secret: KIDO_ADMIN_DB_SECRET,
+      });
+      if (error || !data) {
+        throw new Error(error?.message || "Не удалось загрузить данные воронки");
+      }
+      return {
+        funnel: data as KidoAdminFunnelResponse["funnel"],
+        channels: {
+          pushConfigured: false,
+          emailConfigured: false,
+          telegramConfigured: false,
+          telegramBotUsername: null,
+        },
+      };
+    }
+  },
+
+  runKidoFunnel: (payload: KidoFunnelRunPayload) =>
+    req<KidoFunnelRunResponse>(
+      "/api/kido-admin/funnel/run",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      30_000
+    ),
+
+  setKidoUserPlan: async (userId: string, plan: KidoUserPlan): Promise<{ user: KidoAdminUser }> => {
+    try {
+      return await req<{ user: KidoAdminUser }>(
+        `/api/kido-admin/users/${encodeURIComponent(userId)}/plan`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ plan }),
+        },
+        12_000
+      );
+    } catch {
+      const { data, error } = await kidoSb.rpc("admin_set_user_plan", {
+        p_secret: KIDO_ADMIN_DB_SECRET,
+        p_user_id: userId,
+        p_plan: plan,
+      });
+      if (error || !data || (Array.isArray(data) && data.length === 0)) {
+        throw new Error(error?.message || "Не удалось обновить тариф пользователя");
+      }
+      return { user: (Array.isArray(data) ? data[0] : data) as KidoAdminUser };
+    }
+  },
 };

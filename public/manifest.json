@@ -1,11 +1,11 @@
 {
-  "name": "Kido Desk SMM Studio",
-  "short_name": "SMM Studio",
-  "description": "Контент-план, напоминания и Playwright-публикации для Kido Desk",
+  "name": "Kido Desk",
+  "short_name": "Kido Desk",
+  "description": "Личная панель управления Kido Desk: аналитика, воронка, пользователи и Threads SMM",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#CED6E2",
-  "theme_color": "#CED6E2",
+  "background_color": "#E9F0FB",
+  "theme_color": "#E9F0FB",
   "orientation": "portrait-primary",
   "icons": [
     {

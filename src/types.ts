@@ -119,3 +119,118 @@ export interface PlaywrightStatus {
   };
   repliedComments?: RepliedComment[];
 }
+
+export type KidoUserPlan = "free" | "pro" | "max";
+
+export interface KidoAdminBucket {
+  name: string;
+  count: number;
+}
+
+export interface KidoTrafficStats {
+  visitorsToday: number;
+  visitors7d: number;
+  visitors30d: number;
+  pageviews30d: number;
+  devices: KidoAdminBucket[];
+  os: KidoAdminBucket[];
+  browsers: KidoAdminBucket[];
+  topPages: KidoAdminBucket[];
+  referrers: KidoAdminBucket[];
+  dailyVisits: Array<{ label: string; visitors: number; views: number }>;
+}
+
+export interface KidoAdminAnalytics {
+  traffic?: KidoTrafficStats;
+  totalUsers: number;
+  freeUsers: number;
+  proUsers: number;
+  maxUsers: number;
+  totalListings: number;
+  activeListings: number;
+  draftListings: number;
+  archivedListings: number;
+  adsCount: number;
+  servicesCount: number;
+  totalViews: number;
+  citiesBreakdown: KidoAdminBucket[];
+  categoriesBreakdown: KidoAdminBucket[];
+  dailyActivity: Array<{ label: string; users: number; listings: number }>;
+}
+
+export interface KidoAdminUser {
+  id: string;
+  email: string;
+  full_name: string | null;
+  avatar_url: string | null;
+  phone: string | null;
+  city: string | null;
+  plan: KidoUserPlan;
+  ads_created_count?: number;
+  services_created_count?: number;
+  created_at: string;
+}
+
+export interface KidoAdminOverviewResponse {
+  analytics: KidoAdminAnalytics | null;
+  users: KidoAdminUser[];
+}
+
+export interface KidoFunnelLog {
+  id: number;
+  channel: string;
+  event_type: string;
+  status: string;
+  detail: string | null;
+  created_at: string;
+}
+
+export interface KidoFunnelOverview {
+  totalSubscribers: number;
+  activeSubscribers: number;
+  parentCount: number;
+  businessCount: number;
+  emailCount: number;
+  telegramCount: number;
+  dormantCount: number;
+  unsubscribedCount: number;
+  welcomeSentCount: number;
+  pushActiveCount: number;
+  pushStandaloneCount: number;
+  pushParentCount: number;
+  pushBusinessCount: number;
+  recentLogs: KidoFunnelLog[];
+}
+
+export interface KidoFunnelChannels {
+  pushConfigured: boolean;
+  emailConfigured: boolean;
+  telegramConfigured: boolean;
+  telegramBotUsername: string | null;
+}
+
+export interface KidoAdminFunnelResponse {
+  funnel: KidoFunnelOverview | null;
+  channels: KidoFunnelChannels | null;
+}
+
+export interface KidoFunnelRunPayload {
+  mode: "triggers" | "digest" | "push_broadcast";
+  title?: string;
+  body?: string;
+  url?: string;
+  segment?: "all" | "parent" | "business";
+}
+
+export interface KidoFunnelRunResponse {
+  mode?: string;
+  targeted?: number;
+  sent?: number;
+  failed?: number;
+  deactivated?: number;
+  emailSent?: number;
+  telegramSent?: number;
+  pushSent?: number;
+  dormantMarked?: number;
+  error?: string;
+}

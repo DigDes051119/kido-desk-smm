@@ -290,7 +290,7 @@ export function PlaywrightPanel({
             }
             style={{ width: 18, height: 18, accentColor: "#007de4" }}
           />
-          Требовать одобрение перед отправкой ответа ИИ
+          Спрашивать разрешение до генерации ответа ИИ (экономит токены)
         </label>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>

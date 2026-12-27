@@ -128,19 +128,15 @@ export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeCh
             });
           }
           store.removePendingReply(rejectedItem.id);
-          store.dismissNotificationsByTitle(
-            "reply_approval",
-            `Одобрить ответ ИИ для @${rejectedItem.author}`
-          );
+          store.dismissNotificationsByTitle("reply_approval", `Ответить на коммент @${rejectedItem.author}?`);
+          store.dismissNotificationsByTitle("reply_approval", `Одобрить ответ ИИ для @${rejectedItem.author}`);
           onRuntimeChanged?.();
         } else {
           const approvedItem = pendingList.find((r) => r.status === "approved");
           if (approvedItem) {
             await playwrightEngine.sendApprovedReply(approvedItem.id);
-            store.dismissNotificationsByTitle(
-              "reply_approval",
-              `Одобрить ответ ИИ для @${approvedItem.author}`
-            );
+            store.dismissNotificationsByTitle("reply_approval", `Ответить на коммент @${approvedItem.author}?`);
+            store.dismissNotificationsByTitle("reply_approval", `Одобрить ответ ИИ для @${approvedItem.author}`);
             onRuntimeChanged?.();
           }
         }

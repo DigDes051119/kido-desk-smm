@@ -519,7 +519,7 @@ export default function App() {
             <div className="m3-banner m3-banner-info">
               <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                 <MessageSquareText size={17} color="#007de4" />
-                Новых ответов ИИ на одобрение: <strong>{pendingApprovalCount}</strong>
+                Комментариев ждут разрешения на ответ ИИ: <strong>{pendingApprovalCount}</strong>
               </span>
               <M3Button variant="filled" onClick={() => selectSection("comments")}>
                 Проверить и одобрить

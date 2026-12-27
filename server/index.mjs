@@ -415,20 +415,21 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   app.post("/api/playwright/pending-replies/approve", async (req, res) => {
     const { id, replyText } = req.body || {};
     if (!id || typeof id !== "string") {
-      return res.status(400).json({ ok: false, message: "Не указан ID черновика" });
+      return res.status(400).json({ ok: false, message: "Не указан ID комментария" });
     }
-    const patch = { status: "approved", error: null };
-    if (typeof replyText === "string" && replyText.trim()) {
-      patch.suggestedReply = replyText.trim();
-    }
+    const patch = {
+      status: "approved",
+      error: null,
+      suggestedReply: typeof replyText === "string" ? replyText.trim() : "",
+    };
     const updated = store.updatePendingReply(id, patch);
     if (!updated) {
-      return res.status(404).json({ ok: false, message: "Черновик не найден" });
+      return res.status(404).json({ ok: false, message: "Комментарий не найден" });
     }
-    const dismissedIds = store.dismissNotificationsByTitle(
-      "reply_approval",
-      `Одобрить ответ ИИ для @${updated.author}`
-    );
+    const dismissedIds = [
+      ...store.dismissNotificationsByTitle("reply_approval", `Ответить на коммент @${updated.author}?`),
+      ...store.dismissNotificationsByTitle("reply_approval", `Одобрить ответ ИИ для @${updated.author}`),
+    ];
     for (const nid of dismissedIds) {
       supabaseSync.dismissNotification(nid).catch(() => {});
     }
@@ -445,12 +446,12 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   app.post("/api/playwright/pending-replies/reject", (req, res) => {
     const { id } = req.body || {};
     if (!id || typeof id !== "string") {
-      return res.status(400).json({ ok: false, message: "Не указан ID черновика" });
+      return res.status(400).json({ ok: false, message: "Не указан ID комментария" });
     }
     const state = store.readState();
     const target = (state.pendingReplies || []).find((r) => r.id === id);
     if (!target) {
-      return res.status(404).json({ ok: false, message: "Черновик не найден" });
+      return res.status(404).json({ ok: false, message: "Комментарий не найден" });
     }
     const key = `${target.postUrl}::${target.author}`;
     store.recordRepliedComment({
@@ -462,14 +463,14 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       replyText: "(пропущено: отклонено админом)",
     });
     store.removePendingReply(id);
-    const dismissedIds = store.dismissNotificationsByTitle(
-      "reply_approval",
-      `Одобрить ответ ИИ для @${target.author}`
-    );
+    const dismissedIds = [
+      ...store.dismissNotificationsByTitle("reply_approval", `Ответить на коммент @${target.author}?`),
+      ...store.dismissNotificationsByTitle("reply_approval", `Одобрить ответ ИИ для @${target.author}`),
+    ];
     for (const nid of dismissedIds) {
       supabaseSync.dismissNotification(nid).catch(() => {});
     }
-    store.addLog(`[threads] Черновик ответа @${target.author} отклонён админом.`, "info");
+    store.addLog(`[threads] Коммент @${target.author} отклонён (токены DeepSeek не потрачены).`, "info");
     syncRuntime();
     return res.json({ ok: true });
   });

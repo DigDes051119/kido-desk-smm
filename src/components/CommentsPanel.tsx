@@ -89,16 +89,17 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
   }
 
   async function handleApprove(id: string, fallbackText: string) {
-    const text = (draftEdits[id] ?? fallbackText).trim();
-    if (!text) {
-      setMessage("Текст ответа не может быть пустым.");
-      return;
-    }
+    const text = (draftEdits[id] ?? fallbackText ?? "").trim();
     setActingId(id);
     setMessage(null);
     try {
       const res = await api.approvePendingReply(id, text);
-      setMessage(res.message || "Ответ одобрен и отправлен в Threads!");
+      setMessage(
+        res.message ||
+          (text
+            ? "Ваш ответ отправлен в Threads!"
+            : "Разрешено! DeepSeek сгенерирует и отправит ответ в Threads.")
+      );
       await onRefresh();
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Ошибка отправки ответа");
@@ -197,7 +198,7 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Clock size={17} color="#007de4" />
             <h2 style={{ margin: 0, fontSize: 16, fontWeight: 650, color: "var(--ink-primary)" }}>
-              Ждут одобрения ({pendingItems.length})
+              Ждут разрешения ({pendingItems.length})
             </h2>
           </div>
 
@@ -241,8 +242,8 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
                       {item.status === "failed"
                         ? "Ошибка отправки"
                         : item.status === "approved"
-                        ? "Отправляется…"
-                        : "Ждёт одобрения"}
+                        ? "ИИ отвечает…"
+                        : "Ждёт разрешения (0 токенов)"}
                     </M3Chip>
                     <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>
                       {new Date(item.createdAt).toLocaleString("ru-RU", {
@@ -294,13 +295,14 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <span style={{ fontSize: 11, fontWeight: 700, color: "#007de4", textTransform: "uppercase", letterSpacing: "0.03em", paddingLeft: 4 }}>
-                    Черновик ответа ИИ (можно отредактировать)
+                    Свой ответ (необязательно — если пусто, напишет DeepSeek)
                   </span>
                   <textarea
                     className="m3-textarea"
                     rows={3}
                     value={currentText}
                     disabled={isWorking}
+                    placeholder="Оставьте пустым — после одобрения DeepSeek сам напишет и отправит ответ. Или введите свой текст вручную..."
                     onChange={(e) =>
                       setDraftEdits((prev) => ({
                         ...prev,
@@ -321,11 +323,15 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
                   </M3Button>
                   <M3Button
                     variant="filled"
-                    disabled={isWorking || !currentText.trim()}
+                    disabled={isWorking}
                     onClick={() => void handleApprove(item.id, item.suggestedReply)}
                   >
-                    <Check size={15} />
-                    {isWorking ? "Отправляю…" : "Одобрить и отправить"}
+                    {currentText.trim() ? <Check size={15} /> : <Sparkles size={15} />}
+                    {isWorking
+                      ? "Отправляю…"
+                      : currentText.trim()
+                      ? "Отправить свой ответ"
+                      : "Разрешить ИИ ответить"}
                   </M3Button>
                 </div>
               </article>

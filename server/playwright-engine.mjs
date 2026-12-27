@@ -901,7 +901,7 @@ export function createPlaywrightEngine(
       const requireApproval = freshSettingsCheck.requireReplyApproval !== false;
 
       if (requireApproval) {
-        const draftLimit = Math.max(maxToSend, 3);
+        const draftLimit = Math.max(maxToSend, 5);
         const draftTargets = candidates.slice(0, draftLimit);
         const remainingAfterDraft = Math.max(0, candidates.length - draftTargets.length);
         const pendingParentsAfterDraft = new Set(
@@ -923,17 +923,7 @@ export function createPlaywrightEngine(
             continue;
           }
 
-          const gen = await generateCommentReply({
-            postText: item.parentPostText,
-            commentAuthor: item.author,
-            commentText: item.commentText,
-            settings: store.readState().settings,
-          });
-          if (!gen.ok) {
-            store.addLog(`[threads] DeepSeek ошибка для @${item.author}: ${gen.error}`, "error");
-            continue;
-          }
-
+          // Do NOT call DeepSeek yet — save tokens until the owner approves!
           store.addPendingReply({
             id: key,
             postUrl: item.postUrl,
@@ -941,7 +931,7 @@ export function createPlaywrightEngine(
             parentPostText: item.parentPostText.slice(0, 700),
             author: item.author,
             commentText: item.commentText.slice(0, 400),
-            suggestedReply: gen.reply,
+            suggestedReply: "",
             status: "pending",
           });
 
@@ -950,12 +940,12 @@ export function createPlaywrightEngine(
             platform: "threads",
             postId: null,
             priority: "high",
-            title: `Одобрить ответ ИИ для @${item.author}`,
-            body: `«${item.commentText.slice(0, 90)}» → «${gen.reply.slice(0, 120)}»`,
+            title: `Ответить на коммент @${item.author}?`,
+            body: `«${item.commentText.slice(0, 140)}» — разрешить ИИ ответить или отклонить?`,
           });
           if (notif) onReplyApprovalNeeded?.(notif);
           store.addLog(
-            `[threads] Черновик ответа @${item.author} отправлен на одобрение: «${gen.reply.slice(0, 90)}»`,
+            `[threads] Новый коммент @${item.author} ждёт разрешения (токены DeepSeek не потрачены).`,
             "info"
           );
           drafted++;
@@ -984,7 +974,7 @@ export function createPlaywrightEngine(
           hasMorePending: remainingAfterDraft > 0,
           message:
             drafted > 0
-              ? `Создано черновиков на одобрение: ${drafted}. Подтвердите отправку во вкладке «Комменты».`
+              ? `Новых комментариев на одобрение: ${drafted} (токены ИИ не потрачены).`
               : `Проверено ${checked}, новых комментариев для одобрения нет.`,
         };
       }
@@ -1186,11 +1176,7 @@ export function createPlaywrightEngine(
     const state = store.readState();
     const item = (state.pendingReplies || []).find((r) => r.id === replyId);
     if (!item) {
-      return { ok: false, message: "Черновик не найден" };
-    }
-    const replyText = String(item.suggestedReply || "").trim();
-    if (!replyText) {
-      return { ok: false, message: "Текст ответа пуст" };
+      return { ok: false, message: "Комментарий не найден" };
     }
     if (busy) {
       return { ok: false, busy: true, message: "Playwright сейчас занят, ответ поставлен в очередь." };
@@ -1198,6 +1184,23 @@ export function createPlaywrightEngine(
 
     busy = true;
     try {
+      let replyText = String(item.suggestedReply || "").trim();
+      if (!replyText) {
+        const gen = await generateCommentReply({
+          postText: item.parentPostText || "",
+          commentAuthor: item.author,
+          commentText: item.commentText || "",
+          settings: store.readState().settings,
+        });
+        if (!gen.ok) {
+          store.updatePendingReply(replyId, { status: "failed", error: gen.error });
+          store.addLog(`[threads] DeepSeek ошибка для @${item.author}: ${gen.error}`, "error");
+          return { ok: false, message: gen.error };
+        }
+        replyText = gen.reply;
+        store.updatePendingReply(replyId, { suggestedReply: replyText });
+      }
+
       const page = await getActivePage("threads");
       const sent = await postReplyOnThreads(page, item, replyText);
       const key = `${item.postUrl}::${item.author}`;

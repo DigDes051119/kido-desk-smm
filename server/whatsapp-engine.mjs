@@ -24,8 +24,9 @@ function findChromePath() {
   return undefined;
 }
 
-export function createWhatsAppEngine(store, { onNotify, onStateChanged } = {}) {
+export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStateChanged } = {}) {
   let context = null;
+  let ownsContext = false;
   let page = null;
   let busy = false;
   let batchRunning = false;
@@ -34,31 +35,52 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged } = {}) {
   const profileDir = path.join(store.profilesDir, "whatsapp");
 
   async function ensurePage() {
-    if (context && page && !page.isClosed()) {
+    if (page && !page.isClosed()) {
       return page;
     }
-    fs.mkdirSync(profileDir, { recursive: true });
-    const executablePath = findChromePath();
-    context = await chromium.launchPersistentContext(profileDir, {
-      headless: false,
-      executablePath,
-      viewport: null,
-      args: [
-        "--disable-blink-features=AutomationControlled",
-        "--start-maximized",
-      ],
-    });
-    context.on("close", () => {
-      context = null;
+
+    if (typeof getSharedContext === "function") {
+      const sharedCtx = await getSharedContext();
+      context = sharedCtx;
+      ownsContext = false;
+      const existingWa = sharedCtx
+        .pages()
+        .find((p) => !p.isClosed() && (p.url() || "").toLowerCase().includes("web.whatsapp.com"));
+      page = existingWa || (await sharedCtx.newPage());
+      page.once("close", () => {
+        page = null;
+      });
+      return page;
+    }
+
+    if (!context) {
+      fs.mkdirSync(profileDir, { recursive: true });
+      const executablePath = findChromePath();
+      context = await chromium.launchPersistentContext(profileDir, {
+        headless: false,
+        executablePath,
+        viewport: null,
+        args: [
+          "--disable-blink-features=AutomationControlled",
+          "--start-maximized",
+        ],
+      });
+      ownsContext = true;
+      context.on("close", () => {
+        context = null;
+        page = null;
+      });
+    }
+    const pages = context.pages().filter((p) => !p.isClosed());
+    page = pages.length > 0 ? pages[0] : await context.newPage();
+    page.once("close", () => {
       page = null;
     });
-    const pages = context.pages();
-    page = pages.length > 0 ? pages[0] : await context.newPage();
     return page;
   }
 
   function isBrowserOpen() {
-    return Boolean(context && page && !page.isClosed());
+    return Boolean(page && !page.isClosed());
   }
 
   async function detectLoginState(p) {
@@ -484,10 +506,16 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged } = {}) {
 
   async function close() {
     batchCancel = true;
-    if (context) {
+    if (page && !page.isClosed()) {
+      await page.close().catch(() => {});
+    }
+    page = null;
+    if (ownsContext && context) {
       await context.close().catch(() => {});
       context = null;
-      page = null;
+      ownsContext = false;
+    } else if (!ownsContext) {
+      context = null;
     }
   }
 

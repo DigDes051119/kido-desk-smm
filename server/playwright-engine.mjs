@@ -134,8 +134,15 @@ export function createPlaywrightEngine(
 
   async function getActivePage(platform) {
     const ctx = await ensureContext(platform);
-    const existing = ctx.pages().find((p) => !p.isClosed());
-    return existing || (await ctx.newPage());
+    const openPages = ctx.pages().filter((p) => !p.isClosed());
+    if (platform === "threads") {
+      const threadsPage = openPages.find((p) => isThreadsUrl(p.url()));
+      if (threadsPage) return threadsPage;
+      const nonWaPage = openPages.find((p) => !(p.url() || "").toLowerCase().includes("web.whatsapp.com"));
+      if (nonWaPage) return nonWaPage;
+      return await ctx.newPage();
+    }
+    return openPages[0] || (await ctx.newPage());
   }
 
   async function openBrowser(platform = "threads") {
@@ -1255,6 +1262,7 @@ export function createPlaywrightEngine(
     processAutoReplies,
     sendApprovedReply,
     openBrowser,
+    ensureContext,
     isBrowserOpen,
     closeAll,
     isBusy: () => busy,

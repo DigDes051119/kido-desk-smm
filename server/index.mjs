@@ -62,6 +62,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     onReplyApprovalNeeded: (notif) => notifyWithSync(notif),
   });
   const whatsappEngine = createWhatsAppEngine(store, {
+    getSharedContext: () => playwrightEngine.ensureContext("threads"),
     onNotify: notifyWithSync,
     onStateChanged: syncRuntime,
   });

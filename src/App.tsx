@@ -423,15 +423,6 @@ export default function App() {
 
           <div className="m3-nav-section-label">SMM · Threads</div>
 
-          <button
-            type="button"
-            className={`m3-bottom-nav-item ${section === "partners" ? "active" : ""}`}
-            onClick={() => selectSection("partners")}
-          >
-            <Store size={19} strokeWidth={section === "partners" ? 2.2 : 1.9} />
-            <span className="nav-label">Партнёры</span>
-          </button>
-
           {smmNavItems.map(({ id, label, Icon, badge }) => (
             <button
               key={id}

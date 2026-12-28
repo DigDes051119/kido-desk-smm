@@ -3,6 +3,27 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { chromium } from "playwright-core";
 import { generatePartnerReply } from "./deepseek-client.mjs";
+import { buildPartnerPitch, getBishkekTimeContext } from "./seed-partners.mjs";
+
+const MAX_COLD_PER_DAY = 10;
+
+function bishkekDateKey(tsMs) {
+  return new Date(tsMs + 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function countColdOutreachToday(partners) {
+  const todayKey = bishkekDateKey(Date.now());
+  let count = 0;
+  for (const partner of partners || []) {
+    const firstOut = (partner.messages || []).find((m) => m.direction === "out");
+    if (!firstOut?.at) continue;
+    const ms = new Date(firstOut.at).getTime();
+    if (!Number.isNaN(ms) && bishkekDateKey(ms) === todayKey) {
+      count++;
+    }
+  }
+  return count;
+}
 
 function randInt(min, max) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
@@ -142,20 +163,38 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     return { ok: st === "logged_in", status: st, message: msg };
   }
 
+  async function humanMoveAndClick(p, locator, timeout = 10_000) {
+    const box = await locator.boundingBox().catch(() => null);
+    if (box && box.width > 0 && box.height > 0) {
+      const targetX = box.x + box.width * (0.3 + Math.random() * 0.4);
+      const targetY = box.y + box.height * (0.3 + Math.random() * 0.4);
+      await p.mouse.move(targetX, targetY, { steps: randInt(8, 16) }).catch(() => {});
+      await p.waitForTimeout(randInt(140, 320));
+    }
+    await locator.click({ timeout });
+  }
+
   async function typeWhatsAppMessage(p, composer, text) {
-    await composer.click({ timeout: 10_000 });
-    await humanDelay(p, 400, 800);
+    await humanMoveAndClick(p, composer, 10_000);
+    await humanDelay(p, 1100, 2400);
     const lines = String(text || "").split("\n");
     for (let i = 0; i < lines.length; i++) {
-      if (lines[i].length > 0) {
-        await p.keyboard.insertText(lines[i]);
+      const line = lines[i];
+      for (let j = 0; j < line.length; j++) {
+        const ch = line[j];
+        await p.keyboard.type(ch, { delay: randInt(35, 95) });
+        if (ch === "." || ch === "!" || ch === "?" || ch === ",") {
+          await p.waitForTimeout(randInt(180, 420));
+        } else if (ch === " " && Math.random() < 0.1) {
+          await p.waitForTimeout(randInt(220, 480));
+        }
       }
       if (i < lines.length - 1) {
         await p.keyboard.press("Shift+Enter");
-        await p.waitForTimeout(randInt(80, 180));
+        await p.waitForTimeout(randInt(220, 500));
       }
     }
-    await humanDelay(p, 600, 1200);
+    await humanDelay(p, 800, 1700);
   }
 
   async function sendOnOpenPage(p, partner, text) {
@@ -209,7 +248,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
       return { ok: false, message: "Не открылось поле ввода сообщения (таймаут WhatsApp Web)." };
     }
 
-    await humanDelay(p, 700, 1400);
+    await humanDelay(p, 2000, 4200);
     await typeWhatsAppMessage(p, foundComposer, text);
 
     const sendBtn = p
@@ -218,12 +257,12 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
       )
       .last();
     if (await sendBtn.isVisible().catch(() => false)) {
-      await sendBtn.click({ timeout: 8_000 });
+      await humanMoveAndClick(p, sendBtn, 8_000);
     } else {
       await p.keyboard.press("Enter");
     }
 
-    await humanDelay(p, 2200, 3600);
+    await humanDelay(p, 2400, 4000);
     return { ok: true };
   }
 
@@ -278,9 +317,27 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     if (batchRunning || busy) {
       return { ok: false, message: "Рассылка или другое действие уже выполняется." };
     }
-    const maxCount = Math.min(6, Math.max(1, Number(limit) || 5));
-    const targets = store
-      .getPartners()
+
+    const timeCtx = getBishkekTimeContext();
+    if (!timeCtx.isColdOutreachAllowed) {
+      return {
+        ok: false,
+        message: `Сейчас в Бишкеке ${timeCtx.timeStr} — ночная защита от бана. Холодная рассылка разрешена с 09:00 до 21:30, чтобы магазины не кидали жалобы.`,
+      };
+    }
+
+    const allPartners = store.getPartners();
+    const sentToday = countColdOutreachToday(allPartners);
+    const remainingToday = MAX_COLD_PER_DAY - sentToday;
+    if (remainingToday <= 0) {
+      return {
+        ok: false,
+        message: "Дневной лимит безопасной рассылки исчерпан (10 новых чатов в день). Продолжим завтра.",
+      };
+    }
+
+    const maxCount = Math.min(5, remainingToday, Math.max(1, Number(limit) || 5));
+    const targets = allPartners
       .filter((item) => item.status === "new")
       .slice(0, maxCount);
 
@@ -291,12 +348,14 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     batchRunning = true;
     batchCancel = false;
     store.addLog(
-      `[whatsapp] Запуск бережной рассылки на ${targets.length} магазинов (паузы 2–3.5 мин).`,
+      `[whatsapp] Запуск бережной рассылки на ${targets.length} магазинов (паузы 2.5–5 мин, лимит сегодня ${sentToday}/${MAX_COLD_PER_DAY}).`,
       "info"
     );
     onStateChanged?.();
 
     (async () => {
+      let consecutiveFailures = 0;
+      let invalidCount = 0;
       try {
         for (let i = 0; i < targets.length; i++) {
           if (batchCancel) {
@@ -304,13 +363,35 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
             break;
           }
           const target = targets[i];
-          const res = await sendMessage(target.id, target.initialPitch);
+          const textToSend =
+            Array.isArray(target.messages) && target.messages.length === 0
+              ? buildPartnerPitch(target)
+              : target.initialPitch;
+          const res = await sendMessage(target.id, textToSend);
           if (res.authRequired) {
             store.addLog("[whatsapp] Рассылка приостановлена — отсканируйте QR-код.", "error");
             break;
           }
+          if (!res.ok) {
+            if (res.invalidNumber) {
+              invalidCount++;
+              if (invalidCount >= 3) {
+                store.addLog("[whatsapp] Стоп-кран: 3 невалидных номера подряд в рассылке.", "warn");
+                break;
+              }
+            } else {
+              consecutiveFailures++;
+              if (consecutiveFailures >= 2) {
+                store.addLog("[whatsapp] Стоп-кран: 2 ошибки отправки подряд, рассылка остановлена.", "warn");
+                break;
+              }
+            }
+          } else {
+            consecutiveFailures = 0;
+          }
+
           if (i < targets.length - 1 && !batchCancel) {
-            const waitMs = randInt(120_000, 210_000);
+            const waitMs = randInt(150_000, 300_000);
             store.addLog(
               `[whatsapp] Пауза ${Math.round(waitMs / 1000)} сек перед следующим магазином...`,
               "info"
@@ -341,7 +422,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     return {
       ok: true,
       started: targets.length,
-      message: `Запущена безопасная отправка на ${targets.length} магазинов (пауза 2–3.5 мин между чатами).`,
+      message: `Запущена безопасная отправка на ${targets.length} магазинов (пауза 2.5–5 мин, лимит 10/день, до 21:30 по Бишкеку).`,
     };
   }
 
@@ -390,9 +471,13 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         return { ok: false, authRequired: true, message: "Отсканируйте QR-код в WhatsApp Web." };
       }
 
-      for (const partner of activePartners) {
+      for (let idx = 0; idx < activePartners.length; idx++) {
+        const partner = activePartners[idx];
         const cleanPhone = String(partner.phone || "").replace(/\D+/g, "");
         if (!cleanPhone) continue;
+        if (idx > 0) {
+          await humanDelay(p, 4000, 8000);
+        }
         checked++;
 
         await p.goto(`https://web.whatsapp.com/send?phone=${cleanPhone}`, {

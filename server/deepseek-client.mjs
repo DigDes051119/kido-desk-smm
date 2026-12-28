@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getBishkekTimeContext } from "./seed-partners.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -161,10 +162,33 @@ export async function generatePartnerReply({
 
   const visitors7d = Number(siteStats?.visitors7d) > 0 ? Number(siteStats.visitors7d) : 56;
   const pageviews30d = Number(siteStats?.pageviews30d) > 0 ? Number(siteStats.pageviews30d) : 155;
+  const timeCtx = getBishkekTimeContext();
+  const msgList = Array.isArray(messages) ? messages : [];
+  const lastMsg = msgList[msgList.length - 1];
+  const lastMsgMs = lastMsg?.at ? new Date(lastMsg.at).getTime() : NaN;
+  const hoursSinceLastMsg = Number.isFinite(lastMsgMs)
+    ? (Date.now() - lastMsgMs) / (60 * 60 * 1000)
+    : Infinity;
+  const shouldGreet = msgList.length === 0 || hoursSinceLastMsg > 6;
+
+  const periodRu = {
+    morning: "утро",
+    day: "день",
+    evening: "вечер",
+    night: "ночь",
+  }[timeCtx.period] || "день";
 
   const systemPrompt = `Ты Акимхан, основатель сервиса Kido Desk в Бишкеке. Ты пишешь владельцу или менеджеру детского магазина в WhatsApp с телефона, максимально как живой человек.
 
 Твой главный руководитель дал тебе строгий регламент продаж по этапам. Нарушать его запрещено.
+
+Время суток в Бишкеке
+Сейчас в Бишкеке ${timeCtx.timeStr} (${periodRu}).
+${
+  shouldGreet
+    ? `Это начало диалога или прошла долгая пауза, поэтому начни с вежливого приветствия по времени суток. Для утра пиши Доброе утро, для дня пиши Добрый день, для вечера пиши Добрый вечер. Если сейчас ночь (22 00 до 06 59), обязательно вежливо извинись за позднее сообщение, например Извините за позднее сообщение, можно ответить утром.`
+    : `Диалог уже идёт недавно, поэтому не здоровайся заново. Отвечай сразу по делу.${timeCtx.isNight ? " Сейчас ночь, поэтому будь особенно тактичным и коротким." : ""}`
+}
 
 Жёсткие правила стиля
 1) Пиши только 1 или 2 коротких разговорных предложения, максимум 220 символов.
@@ -195,6 +219,7 @@ export async function generatePartnerReply({
   const userContent = [
     `Магазин: ${partner.name || "Детский магазин"} (${partner.category || "детские товары"})`,
     partner.websiteOrIg ? `Сайт/инстаграм/адрес: ${partner.websiteOrIg}` : "",
+    `Текущее время в Бишкеке: ${timeCtx.timeStr} (${periodRu})`,
     history ? `История переписки:\n${history}` : "Переписка только начинается.",
     "Напиши следующий естественный короткий ответ от лица Акимхана строго по текущему этапу (1-2 предложения, без двоеточий, тире и списков):",
   ]

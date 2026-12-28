@@ -1,11 +1,79 @@
-export function buildPartnerPitch(partner) {
-  const name = String(partner?.name || "коллеги").trim();
+export function getBishkekTimeContext(now = new Date()) {
+  const bishkekMs = now.getTime() + 6 * 60 * 60 * 1000;
+  const d = new Date(bishkekMs);
+  const hour = d.getUTCHours();
+  const minute = d.getUTCMinutes();
+  const timeStr = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 
-  return [
-    `Здравствуйте, команда ${name}! Меня зовут Акимхан, развиваю сервис для родителей Бишкека Kido Desk.`,
-    ``,
-    `Подскажите пожалуйста, вы рассматриваете бесплатное размещение ваших товаров на новой площадке для мам и пап Бишкека?`,
-  ].join("\n");
+  let period = "day";
+  let politeGreeting = "Добрый день";
+  if (hour >= 6 && hour < 12) {
+    period = "morning";
+    politeGreeting = "Доброе утро";
+  } else if (hour >= 12 && hour < 18) {
+    period = "day";
+    politeGreeting = "Добрый день";
+  } else if (hour >= 18 && hour < 22) {
+    period = "evening";
+    politeGreeting = "Добрый вечер";
+  } else {
+    period = "night";
+    politeGreeting = "Здравствуйте, извините что пишу так поздно";
+  }
+
+  const isNight = hour >= 22 || hour < 7;
+  const isColdOutreachAllowed = hour >= 9 && (hour < 21 || (hour === 21 && minute < 30));
+
+  return {
+    hour,
+    minute,
+    timeStr,
+    period,
+    politeGreeting,
+    isNight,
+    isColdOutreachAllowed,
+  };
+}
+
+function stableHash(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) {
+    h = (h * 31 + str.charCodeAt(i)) >>> 0;
+  }
+  return h;
+}
+
+export function buildPartnerPitch(partner, _stats = {}, now = new Date()) {
+  const name = String(partner?.name || "коллеги").trim();
+  const timeCtx = getBishkekTimeContext(now);
+  const g = timeCtx.politeGreeting;
+  const seed = String(partner?.id || name);
+  const variant = stableHash(seed) % 4;
+
+  const templates = [
+    [
+      `${g}, ${name}! Меня зовут Акимхан, развиваю Kido Desk в Бишкеке.`,
+      ``,
+      `Подскажите пожалуйста, вы рассматриваете бесплатное размещение товаров на новой площадке для родителей?`,
+    ],
+    [
+      `${g}, команда ${name}! Я Акимхан, запускаю сервис Kido Desk для мам и пап Бишкека.`,
+      ``,
+      `Интересно ли вам бесплатно показать свой ассортимент родителям у нас на площадке?`,
+    ],
+    [
+      `${g}! Обращаюсь к ${name}, меня зовут Акимхан из проекта Kido Desk в Бишкеке.`,
+      ``,
+      `Можно задать короткий вопрос насчёт бесплатного размещения ваших детских товаров?`,
+    ],
+    [
+      `${g}, ${name}! Это Акимхан, делаю городскую площадку Kido Desk для родителей Бишкека.`,
+      ``,
+      `Подскажите, удобно ли вам рассмотреть бесплатную витрину для вашего магазина?`,
+    ],
+  ];
+
+  return templates[variant].join("\n");
 }
 
 const RAW_STORES = [

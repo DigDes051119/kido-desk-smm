@@ -143,5 +143,63 @@ server.tool(
   }
 );
 
+server.tool(
+  "wa_list_pending_drafts",
+  "List DeepSeek WhatsApp partner reply drafts waiting for senior AI approval",
+  {},
+  async () => {
+    const drafts = store
+      .getPartners()
+      .filter((p) => p.pendingDraft)
+      .map((p) => ({
+        partnerId: p.id,
+        name: p.name,
+        category: p.category,
+        displayPhone: p.displayPhone,
+        status: p.status,
+        pendingDraft: p.pendingDraft,
+        messages: (p.messages || []).slice(-10),
+      }));
+    return { content: [{ type: "text", text: JSON.stringify({ drafts }, null, 2) }] };
+  }
+);
+
+server.tool(
+  "wa_approve_draft",
+  "Approve (and optionally edit) a pending DeepSeek WhatsApp draft and send it via local SMM Studio server",
+  {
+    partnerId: z.string(),
+    text: z.string().optional(),
+    status: z.enum(["new", "sent", "replied", "agreed", "declined", "invalid_number"]).optional(),
+  },
+  async ({ partnerId, text, status }) => {
+    const port = Number(process.env.SMM_PORT || 4789);
+    const res = await fetch(`http://127.0.0.1:${port}/api/partners/${encodeURIComponent(partnerId)}/approve-draft`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, status }),
+    });
+    const data = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
+    return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+  }
+);
+
+server.tool(
+  "wa_reject_draft",
+  "Reject and clear a pending DeepSeek WhatsApp draft via local SMM Studio server",
+  {
+    partnerId: z.string(),
+  },
+  async ({ partnerId }) => {
+    const port = Number(process.env.SMM_PORT || 4789);
+    const res = await fetch(`http://127.0.0.1:${port}/api/partners/${encodeURIComponent(partnerId)}/reject-draft`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    const data = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
+    return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);

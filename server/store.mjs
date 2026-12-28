@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { generateSeedContentPlan } from "./seed-content-plan.mjs";
+import { generateSeedPartners } from "./seed-partners.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -18,10 +19,12 @@ function defaultState() {
     notifications: [],
     repliedComments: [],
     pendingReplies: [],
+    partners: generateSeedPartners(),
     settings: {
       autoPublish: false,
       autoReply: true,
       requireReplyApproval: true,
+      whatsappAutoReply: false,
       replyIntervalMinutes: 55,
       maxRepliesPerHour: 6,
       maxRepliesPerPost: 10,
@@ -33,6 +36,7 @@ function defaultState() {
     playwrightState: {
       instagram: { status: "unknown", lastCheckedAt: null, message: "Не проверялось" },
       threads: { status: "unknown", lastCheckedAt: null, message: "Не проверялось" },
+      whatsapp: { status: "unknown", lastCheckedAt: null, message: "Откройте WhatsApp Web и отсканируйте QR-код" },
       logs: [],
     },
   };
@@ -65,6 +69,10 @@ export function createStore(customDataDir) {
         pendingReplies: Array.isArray(parsed.pendingReplies)
           ? parsed.pendingReplies
           : [],
+        partners:
+          Array.isArray(parsed.partners) && parsed.partners.length > 0
+            ? parsed.partners
+            : generateSeedPartners(),
         settings: { ...defaultState().settings, ...(parsed.settings || {}) },
         playwrightState: {
           ...defaultState().playwrightState,
@@ -332,6 +340,56 @@ export function createStore(customDataDir) {
     ).length;
   }
 
+  function getPartners() {
+    const state = readState();
+    return Array.isArray(state.partners) ? state.partners : [];
+  }
+
+  function upsertPartner(partner) {
+    const state = readState();
+    if (!Array.isArray(state.partners)) state.partners = [];
+    const now = new Date().toISOString();
+    const idx = state.partners.findIndex((p) => p.id === partner.id);
+    const saved = {
+      ...partner,
+      updatedAt: now,
+    };
+    if (idx !== -1) {
+      state.partners[idx] = { ...state.partners[idx], ...saved };
+    } else {
+      state.partners.unshift(saved);
+    }
+    writeState(state);
+    return idx !== -1 ? state.partners[idx] : saved;
+  }
+
+  function deletePartner(id) {
+    const state = readState();
+    if (!Array.isArray(state.partners)) return false;
+    const before = state.partners.length;
+    state.partners = state.partners.filter((p) => p.id !== id);
+    if (state.partners.length === before) return false;
+    writeState(state);
+    return true;
+  }
+
+  function appendPartnerMessage(id, msg, extraPatch = {}) {
+    const state = readState();
+    if (!Array.isArray(state.partners)) state.partners = [];
+    const idx = state.partners.findIndex((p) => p.id === id);
+    if (idx === -1) return null;
+    const current = state.partners[idx];
+    const messages = Array.isArray(current.messages) ? [...current.messages, msg] : [msg];
+    state.partners[idx] = {
+      ...current,
+      ...extraPatch,
+      messages: messages.slice(-100),
+      updatedAt: new Date().toISOString(),
+    };
+    writeState(state);
+    return state.partners[idx];
+  }
+
   return {
     dataDir,
     mediaDir,
@@ -352,5 +410,9 @@ export function createStore(customDataDir) {
     recordRepliedComment,
     countRepliesLastHour,
     countRepliesForPost,
+    getPartners,
+    upsertPartner,
+    deletePartner,
+    appendPartnerMessage,
   };
 }

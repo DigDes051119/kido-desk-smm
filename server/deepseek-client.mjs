@@ -130,3 +130,123 @@ export async function generateCommentReply({
     };
   }
 }
+
+export function sanitizeWhatsAppReply(text) {
+  return String(text || "")
+    .replace(/https?:\/\//gi, "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, ""))
+    .join("\n")
+    .replace(/[—–]/g, ", ")
+    .replace(/:/g, " ")
+    .replace(/\s+,/g, ",")
+    .replace(/,\s*,+/g, ", ")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]{2,}/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export async function generatePartnerReply({
+  partner = {},
+  messages = [],
+  siteStats = {},
+  settings = {},
+}) {
+  const { apiKey, model } = resolveDeepseekConfig(settings);
+  if (!apiKey) {
+    return { ok: false, error: "Не задан DEEPSEEK_API_KEY" };
+  }
+
+  const visitors7d = Number(siteStats?.visitors7d) > 0 ? Number(siteStats.visitors7d) : 56;
+  const pageviews30d = Number(siteStats?.pageviews30d) > 0 ? Number(siteStats.pageviews30d) : 155;
+
+  const systemPrompt = `Ты Акимхан, основатель сервиса Kido Desk в Бишкеке. Ты пишешь владельцу или менеджеру детского магазина в WhatsApp с телефона, максимально как живой человек.
+
+Твой главный руководитель дал тебе строгий регламент продаж по этапам. Нарушать его запрещено.
+
+Жёсткие правила стиля
+1) Пиши только 1 или 2 коротких разговорных предложения, максимум 220 символов.
+2) Никогда не вываливай всё предложение целиком в одном сообщении. Всегда дожидайся ответа партнёра и двигайся строго на один маленький шаг.
+3) Полный запрет на длинные тире и средние тире.
+4) Полный запрет на двоеточия.
+5) Полный запрет на списки, буллиты и нумерацию строк.
+6) Никогда не пиши http или https. Домен пиши просто как kido-desk.com.kg и только когда это уместно по этапу диалога.
+7) Общайся тепло, просто, уважительно на вы, без канцелярита и без шаблонных фраз нейросетей.
+8) Верни только текст самого сообщения, без кавычек и пояснений (кроме метки статуса в самом конце на этапах закрытия).
+
+Точные факты (другие цифры выдумывать нельзя)
+За первую неделю работы на сайте уже ${visitors7d}+ уникальных посетителей и ${pageviews30d}+ просмотров.
+В нашем Threads @kido_desk более 200 000+ просмотров в месяц среди родителей Бишкека.
+Предложение для первых 20 магазинов Бишкека это 2 месяца тарифа Max полностью бесплатно, безлимит карточек, значок Проверено, ссылки на Instagram и 2GIS, приоритет в поиске, бесплатная загрузка первых 10 товаров и упоминание в Threads. После 2 месяцев никаких обязательств нет.
+
+Плейбук по 4 этапам (смотри на историю переписки и выбирай ровно один текущий шаг)
+Этап 1. Партнёр подтвердил интерес или спросил что это. Коротко назови цифры (${visitors7d}+ уникальных посетителей и ${pageviews30d}+ просмотров на сайте за первую неделю, плюс 200 000+ просмотров в месяц в Threads) и спроси, рассказать ли подробнее.
+Этап 2. Партнёр попросил подробности или спросил сколько стоит. Скажи, что для первых магазинов дарим 2 месяца тарифа Max полностью бесплатно, со ссылкой на Instagram или 2GIS и упоминанием в Threads, без каких либо обязательств, и спроси, готовы ли попробовать.
+Этап 3. Партнёр готов или сказал что нет времени. Предложи вход через Google за 10 секунд на kido-desk.com.kg или просто скинуть ссылку на Instagram либо пару фото с ценами, чтобы мы сами бесплатно загрузили первые 10 товаров.
+Этап 4. Закрытие. Если магазин явно согласился (скинул ссылку или фото, написал давайте, подключайте, ок скину), поблагодари и скажи что всё оформишь и пришлёшь ссылку на готовую витрину, и добавь в конце с новой строки [STATUS:agreed]. Если явно отказался (не интересно, не нужно), вежливо поблагодари и пожелай хороших продаж, и добавь в конце с новой строки [STATUS:declined].`;
+
+  const history = (Array.isArray(messages) ? messages : [])
+    .slice(-12)
+    .map((m) => `${m.direction === "out" ? "Акимхан (мы)" : partner.name || "Магазин"}: ${m.text}`)
+    .join("\n\n");
+
+  const userContent = [
+    `Магазин: ${partner.name || "Детский магазин"} (${partner.category || "детские товары"})`,
+    partner.websiteOrIg ? `Сайт/инстаграм/адрес: ${partner.websiteOrIg}` : "",
+    history ? `История переписки:\n${history}` : "Переписка только начинается.",
+    "Напиши следующий естественный короткий ответ от лица Акимхана строго по текущему этапу (1-2 предложения, без двоеточий, тире и списков):",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  try {
+    const res = await fetch("https://api.deepseek.com/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 180,
+        temperature: 0.65,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userContent },
+        ],
+      }),
+      signal: AbortSignal.timeout(25_000),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: data?.error?.message || `DeepSeek HTTP ${res.status}`,
+      };
+    }
+
+    let reply = String(data?.choices?.[0]?.message?.content || "").trim();
+    let suggestedStatus = null;
+    if (/\[STATUS:agreed\]/i.test(reply)) {
+      suggestedStatus = "agreed";
+      reply = reply.replace(/\[STATUS:agreed\]/gi, "").trim();
+    } else if (/\[STATUS:declined\]/i.test(reply)) {
+      suggestedStatus = "declined";
+      reply = reply.replace(/\[STATUS:declined\]/gi, "").trim();
+    }
+    reply = sanitizeWhatsAppReply(reply);
+
+    if (!reply) {
+      return { ok: false, error: "DeepSeek вернул пустой ответ" };
+    }
+    return { ok: true, reply, suggestedStatus, model };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}

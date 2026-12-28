@@ -50,7 +50,7 @@ export interface PostCard {
 
 export interface StudioNotification {
   id: string;
-  type: "reminder_post" | "reminder_reel" | "auth_required" | "reply_approval";
+  type: "reminder_post" | "reminder_reel" | "auth_required" | "reply_approval" | "partner_reply";
   title: string;
   body: string;
   postId: string | null;
@@ -118,6 +118,7 @@ export interface PlaywrightStatus {
     autoPublish: boolean;
     autoReply?: boolean;
     requireReplyApproval?: boolean;
+    whatsappAutoReply?: boolean;
     replyIntervalMinutes?: number;
     maxRepliesPerHour?: number;
     maxRepliesPerPost?: number;
@@ -239,6 +240,56 @@ export interface KidoFunnelRunPayload {
   body?: string;
   url?: string;
   segment?: "all" | "parent" | "business";
+}
+
+export type PartnerStatus =
+  | "new"
+  | "sent"
+  | "replied"
+  | "agreed"
+  | "declined"
+  | "invalid_number";
+
+export interface PartnerMessage {
+  id: string;
+  direction: "out" | "in";
+  text: string;
+  at: string;
+  by?: "akimkhan" | "ai" | "partner";
+}
+
+export interface PartnerPendingDraft {
+  id: string;
+  text: string;
+  suggestedStatus?: "agreed" | "declined" | null;
+  model?: string;
+  createdAt: string;
+}
+
+export interface PartnerStore {
+  id: string;
+  name: string;
+  category: string;
+  phone: string;
+  displayPhone: string;
+  websiteOrIg: string;
+  status: PartnerStatus;
+  initialPitch: string;
+  pendingDraft?: PartnerPendingDraft | null;
+  messages: PartnerMessage[];
+  notes: string;
+  lastContactedAt: string | null;
+  lastIncomingAt: string | null;
+  updatedAt: string;
+}
+
+export interface PartnersStateResponse {
+  partners: PartnerStore[];
+  whatsapp: { status: string; lastCheckedAt: string | null; message: string };
+  browserOpen: boolean;
+  busy: boolean;
+  batchRunning: boolean;
+  whatsappAutoReply: boolean;
 }
 
 export interface KidoFunnelRunResponse {

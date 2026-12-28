@@ -11,7 +11,9 @@ import { createPlaywrightEngine } from "./playwright-engine.mjs";
 import { createScheduler } from "./scheduler.mjs";
 import { createSupabaseSync } from "./supabase-sync.mjs";
 import { createKidoAdminClient } from "./kido-admin.mjs";
-import { resolveDeepseekConfig, maskKey } from "./deepseek-client.mjs";
+import { createWhatsAppEngine } from "./whatsapp-engine.mjs";
+import { buildPartnerPitch } from "./seed-partners.mjs";
+import { generatePartnerReply, resolveDeepseekConfig, maskKey } from "./deepseek-client.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -50,6 +52,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
         ...s.playwrightState,
         repliedComments: (s.repliedComments || []).slice(0, 100),
         pendingReplies: (s.pendingReplies || []).slice(0, 100),
+        partners: (s.partners || []).slice(0, 100),
       })
       .catch(() => {});
   }
@@ -57,6 +60,10 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   const playwrightEngine = createPlaywrightEngine(store, {
     onAuthRequired: (notif) => notifyWithSync(notif),
     onReplyApprovalNeeded: (notif) => notifyWithSync(notif),
+  });
+  const whatsappEngine = createWhatsAppEngine(store, {
+    onNotify: notifyWithSync,
+    onStateChanged: syncRuntime,
   });
   const scheduler = createScheduler(store, playwrightEngine, {
     onNotify: notifyWithSync,
@@ -510,6 +517,9 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     if (typeof b.requireReplyApproval === "boolean") {
       state.settings.requireReplyApproval = b.requireReplyApproval;
     }
+    if (typeof b.whatsappAutoReply === "boolean") {
+      state.settings.whatsappAutoReply = b.whatsappAutoReply;
+    }
     if (b.maxRepliesPerHour !== undefined) {
       const n = Number(b.maxRepliesPerHour);
       if (Number.isFinite(n)) state.settings.maxRepliesPerHour = Math.min(20, Math.max(1, Math.round(n)));
@@ -537,6 +547,192 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       })
       .catch(() => {});
     res.json({ settings: sanitizeSettingsForClient(state.settings) });
+  });
+
+  // ---- Partner Outreach & WhatsApp AI Sales Manager ----
+  app.get("/api/partners", (_req, res) => {
+    const state = store.readState();
+    res.json({
+      partners: state.partners || [],
+      whatsapp: state.playwrightState.whatsapp || {
+        status: "unknown",
+        lastCheckedAt: null,
+        message: "Откройте WhatsApp Web и отсканируйте QR-код",
+      },
+      browserOpen: whatsappEngine.isBrowserOpen(),
+      busy: whatsappEngine.isBusy(),
+      batchRunning: whatsappEngine.isBatchRunning(),
+      whatsappAutoReply: Boolean(state.settings.whatsappAutoReply),
+    });
+  });
+
+  app.post("/api/partners", async (req, res) => {
+    const b = req.body || {};
+    const name = String(b.name || "").trim();
+    const rawPhone = String(b.phone || "").replace(/\D+/g, "");
+    if (!name || rawPhone.length < 9) {
+      return res.status(400).json({ error: "Укажите название магазина и номер телефона (+996...)" });
+    }
+    const phone = rawPhone.startsWith("996") ? rawPhone : `996${rawPhone.replace(/^0/, "")}`;
+    const displayPhone = `+${phone}`;
+    const stats = await kidoAdmin
+      .getOverview()
+      .then((o) => o.analytics?.traffic || {})
+      .catch(() => ({}));
+    const partner = store.upsertPartner({
+      id: crypto.randomUUID(),
+      name,
+      category: String(b.category || "Детские товары").trim(),
+      phone,
+      displayPhone,
+      websiteOrIg: String(b.websiteOrIg || "").trim(),
+      notes: String(b.notes || "").trim(),
+      status: "new",
+      initialPitch: String(b.initialPitch || "").trim() || buildPartnerPitch({ name }, stats),
+      messages: [],
+      lastContactedAt: null,
+      lastIncomingAt: null,
+    });
+    syncRuntime();
+    res.status(201).json({ partner });
+  });
+
+  app.patch("/api/partners/:id", (req, res) => {
+    const current = store.getPartners().find((p) => p.id === req.params.id);
+    if (!current) return res.status(404).json({ error: "Магазин не найден" });
+    const b = req.body || {};
+    const patch = {};
+    for (const k of ["name", "category", "websiteOrIg", "notes", "status", "initialPitch"]) {
+      if (b[k] !== undefined) patch[k] = b[k];
+    }
+    if (typeof b.phone === "string" && b.phone.trim()) {
+      const clean = b.phone.replace(/\D+/g, "");
+      patch.phone = clean.startsWith("996") ? clean : `996${clean.replace(/^0/, "")}`;
+      patch.displayPhone = `+${patch.phone}`;
+    }
+    const partner = store.upsertPartner({ ...current, ...patch });
+    syncRuntime();
+    res.json({ partner });
+  });
+
+  app.delete("/api/partners/:id", (req, res) => {
+    const removed = store.deletePartner(req.params.id);
+    if (!removed) return res.status(404).json({ error: "Магазин не найден" });
+    syncRuntime();
+    res.json({ deleted: true });
+  });
+
+  app.post("/api/partners/whatsapp/open", async (_req, res) => {
+    try {
+      const result = await whatsappEngine.openWhatsApp();
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/partners/whatsapp/check-session", async (_req, res) => {
+    const result = await whatsappEngine.checkSession();
+    res.json(result);
+  });
+
+  app.post("/api/partners/outreach-batch", async (req, res) => {
+    const limit = Math.min(6, Math.max(1, Number(req.body?.limit) || 5));
+    const result = await whatsappEngine.startOutreachBatch({ limit });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post("/api/partners/outreach-stop", (_req, res) => {
+    res.json(whatsappEngine.stopBatch());
+  });
+
+  app.post("/api/partners/check-replies", async (req, res) => {
+    const state = store.readState();
+    const autoReply =
+      typeof req.body?.autoReply === "boolean"
+        ? req.body.autoReply
+        : Boolean(state.settings.whatsappAutoReply);
+    const siteStats = await kidoAdmin
+      .getOverview()
+      .then((o) => o.analytics?.traffic || {})
+      .catch(() => ({}));
+    const result = await whatsappEngine.checkIncomingReplies({ autoReply, siteStats });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.get("/api/partners/pending-drafts", (_req, res) => {
+    const drafts = store
+      .getPartners()
+      .filter((p) => p.pendingDraft)
+      .map((p) => ({
+        partnerId: p.id,
+        name: p.name,
+        category: p.category,
+        displayPhone: p.displayPhone,
+        status: p.status,
+        pendingDraft: p.pendingDraft,
+        messages: (p.messages || []).slice(-10),
+      }));
+    res.json({ drafts });
+  });
+
+  app.post("/api/partners/:id/send", async (req, res) => {
+    const text = typeof req.body?.text === "string" ? req.body.text : "";
+    const result = await whatsappEngine.sendMessage(req.params.id, text);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post("/api/partners/:id/draft-reply", async (req, res) => {
+    const partner = store.getPartners().find((p) => p.id === req.params.id);
+    if (!partner) return res.status(404).json({ ok: false, error: "Магазин не найден" });
+    const siteStats = await kidoAdmin
+      .getOverview()
+      .then((o) => o.analytics?.traffic || {})
+      .catch(() => ({}));
+    const gen = await generatePartnerReply({
+      partner,
+      messages: partner.messages || [],
+      siteStats,
+      settings: store.readState().settings,
+    });
+    if (!gen.ok) return res.status(400).json(gen);
+    const pendingDraft = {
+      id: crypto.randomUUID(),
+      text: gen.reply,
+      suggestedStatus: gen.suggestedStatus || null,
+      model: gen.model || "deepseek-flash",
+      createdAt: new Date().toISOString(),
+    };
+    store.upsertPartner({ ...partner, pendingDraft });
+    syncRuntime();
+    res.json({ ...gen, pendingDraft });
+  });
+
+  app.post("/api/partners/:id/approve-draft", async (req, res) => {
+    const partner = store.getPartners().find((p) => p.id === req.params.id);
+    if (!partner) return res.status(404).json({ ok: false, message: "Магазин не найден" });
+    const bodyText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+    const finalText = bodyText || partner.pendingDraft?.text || "";
+    if (!finalText) {
+      return res.status(400).json({ ok: false, message: "Нет черновика для отправки" });
+    }
+    const nextStatus = req.body?.status || partner.pendingDraft?.suggestedStatus || null;
+    const result = await whatsappEngine.sendMessage(partner.id, finalText, {
+      by: "ai",
+      nextStatus,
+      clearPendingDraft: true,
+    });
+    syncRuntime();
+    return res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post("/api/partners/:id/reject-draft", (req, res) => {
+    const partner = store.getPartners().find((p) => p.id === req.params.id);
+    if (!partner) return res.status(404).json({ ok: false, message: "Магазин не найден" });
+    store.upsertPartner({ ...partner, pendingDraft: null });
+    store.addLog(`[whatsapp] Черновик для ${partner.name} отклонён.`, "info");
+    syncRuntime();
+    res.json({ ok: true });
   });
 
   // ---- Kido Desk Admin Panel ----
@@ -644,6 +840,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       if (syncTimer) clearInterval(syncTimer);
       scheduler.stop();
       playwrightEngine.closeAll().catch(() => {});
+      whatsappEngine.close().catch(() => {});
       server.close();
     },
   };

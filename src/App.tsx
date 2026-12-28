@@ -3,6 +3,7 @@ import {
   BarChart3,
   Send,
   Users,
+  Store,
   AtSign,
   Bot,
   AlertTriangle,
@@ -22,6 +23,7 @@ import type {
   StudioNotification,
 } from "./types";
 import { KidoAdminPanel, type AdminSubTab } from "./components/KidoAdminPanel";
+import { PartnersPanel } from "./components/PartnersPanel";
 import { CalendarBoard } from "./components/CalendarBoard";
 import { PostDetailSheet } from "./components/PostDetailSheet";
 import { PlaywrightPanel } from "./components/PlaywrightPanel";
@@ -119,6 +121,7 @@ type NavSection =
   | "admin_analytics"
   | "admin_funnel"
   | "admin_users"
+  | "partners"
   | "threads"
   | "comments"
   | "playwright";
@@ -277,6 +280,8 @@ export default function App() {
           const t = ev?.notification?.extra?.type;
           if (t === "reply_approval") {
             setSection("comments");
+          } else if (t === "partner_reply") {
+            setSection("partners");
           } else if (t === "auth_required") {
             setSection("playwright");
           } else {
@@ -320,6 +325,7 @@ export default function App() {
     { id: "admin_analytics", label: "Аналитика", Icon: BarChart3 },
     { id: "admin_funnel", label: "Воронка", Icon: Send },
     { id: "admin_users", label: "Люди", Icon: Users },
+    { id: "partners", label: "Партнёры", Icon: Store },
   ];
 
   const smmNavItems: Array<{ id: NavSection; label: string; Icon: typeof AtSign; badge?: number }> = [
@@ -416,6 +422,15 @@ export default function App() {
           ))}
 
           <div className="m3-nav-section-label">SMM · Threads</div>
+
+          <button
+            type="button"
+            className={`m3-bottom-nav-item ${section === "partners" ? "active" : ""}`}
+            onClick={() => selectSection("partners")}
+          >
+            <Store size={19} strokeWidth={section === "partners" ? 2.2 : 1.9} />
+            <span className="nav-label">Партнёры</span>
+          </button>
 
           {smmNavItems.map(({ id, label, Icon, badge }) => (
             <button
@@ -532,6 +547,8 @@ export default function App() {
               activeTab={sectionToAdminTab(section)}
               onTabChange={(tab) => selectSection(adminTabToSection(tab))}
             />
+          ) : section === "partners" ? (
+            <PartnersPanel />
           ) : section === "playwright" ? (
             <PlaywrightPanel
               status={pwStatus}
@@ -569,6 +586,15 @@ export default function App() {
           >
             <BarChart3 size={19} strokeWidth={isAdminSection ? 2.2 : 1.9} />
             <span className="nav-label">Админ</span>
+          </button>
+
+          <button
+            type="button"
+            className={`m3-bottom-nav-item ${section === "partners" ? "active" : ""}`}
+            onClick={() => selectSection("partners")}
+          >
+            <Store size={19} strokeWidth={section === "partners" ? 2.2 : 1.9} />
+            <span className="nav-label">Партнёры</span>
           </button>
 
           {smmNavItems.map(({ id, label, Icon, badge }) => (
@@ -629,6 +655,7 @@ export default function App() {
             }}
             onOpenPlaywright={() => setSection("playwright")}
             onOpenComments={() => selectSection("comments")}
+            onOpenPartners={() => selectSection("partners")}
           />
         )}
       </div>

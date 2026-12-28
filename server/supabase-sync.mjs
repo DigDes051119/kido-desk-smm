@@ -356,9 +356,12 @@ export function createSupabaseSync() {
               }
             }
           }
+          if (Array.isArray(remotePw.partners) && remotePw.partners.length > 0 && (!Array.isArray(local.partners) || local.partners.length === 0)) {
+            local.partners = remotePw.partners;
+          }
           let localIsNewer = false;
 
-          for (const platform of ["instagram", "threads"]) {
+          for (const platform of ["instagram", "threads", "whatsapp"]) {
             const loc = local.playwrightState[platform];
             const rem = remotePw[platform];
             const locTs = loc?.lastCheckedAt ? new Date(loc.lastCheckedAt).getTime() : 0;

@@ -7,6 +7,8 @@ import type {
   KidoFunnelRunPayload,
   KidoFunnelRunResponse,
   KidoUserPlan,
+  PartnersStateResponse,
+  PartnerStore,
   Platform,
   PlaywrightStatus,
   PostCard,
@@ -758,6 +760,7 @@ export const api = {
     autoPublish?: boolean;
     autoReply?: boolean;
     requireReplyApproval?: boolean;
+    whatsappAutoReply?: boolean;
     maxRepliesPerHour?: number;
     maxRepliesPerPost?: number;
     replyIntervalMinutes?: number;
@@ -941,4 +944,129 @@ export const api = {
       sb.removeChannel(channel).catch(() => {});
     };
   },
+
+  getPartners: (): Promise<PartnersStateResponse> =>
+    withCloudFallback(
+      () => req<PartnersStateResponse>("/api/partners", undefined, 8_000),
+      async () => {
+        const { data } = await sb
+          .from("smm_runtime_state")
+          .select("settings, playwright_state")
+          .eq("id", "default")
+          .maybeSingle();
+        return {
+          partners: (Array.isArray(data?.playwright_state?.partners)
+            ? data.playwright_state.partners
+            : []) as PartnerStore[],
+          whatsapp: data?.playwright_state?.whatsapp ?? {
+            status: "unknown",
+            lastCheckedAt: null,
+            message: "Управление WhatsApp доступно с ПК",
+          },
+          browserOpen: false,
+          busy: false,
+          batchRunning: false,
+          whatsappAutoReply: Boolean(data?.settings?.whatsappAutoReply),
+        };
+      }
+    ),
+
+  createPartner: (payload: {
+    name: string;
+    phone: string;
+    category?: string;
+    websiteOrIg?: string;
+    notes?: string;
+  }) =>
+    req<{ partner: PartnerStore }>("/api/partners", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  updatePartner: (id: string, payload: Partial<PartnerStore>) =>
+    req<{ partner: PartnerStore }>(`/api/partners/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deletePartner: (id: string) =>
+    req<{ deleted: boolean }>(`/api/partners/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  openWhatsApp: () =>
+    req<{ ok: boolean; status?: string; message?: string }>(
+      "/api/partners/whatsapp/open",
+      { method: "POST" },
+      60_000
+    ),
+
+  checkWhatsAppSession: () =>
+    req<{ ok: boolean; status?: string; message?: string }>(
+      "/api/partners/whatsapp/check-session",
+      { method: "POST" },
+      30_000
+    ),
+
+  sendPartnerMessage: (id: string, text: string) =>
+    req<{ ok: boolean; invalidNumber?: boolean; authRequired?: boolean; message?: string }>(
+      `/api/partners/${encodeURIComponent(id)}/send`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      },
+      90_000
+    ),
+
+  draftPartnerReply: (id: string) =>
+    req<{ ok: boolean; reply?: string; suggestedStatus?: string | null; error?: string }>(
+      `/api/partners/${encodeURIComponent(id)}/draft-reply`,
+      { method: "POST" },
+      35_000
+    ),
+
+  approvePartnerDraft: (id: string, text?: string, status?: string) =>
+    req<{ ok: boolean; invalidNumber?: boolean; authRequired?: boolean; message?: string }>(
+      `/api/partners/${encodeURIComponent(id)}/approve-draft`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, status }),
+      },
+      90_000
+    ),
+
+  rejectPartnerDraft: (id: string) =>
+    req<{ ok: boolean; message?: string }>(
+      `/api/partners/${encodeURIComponent(id)}/reject-draft`,
+      { method: "POST" }
+    ),
+
+  startPartnerOutreachBatch: (limit = 5) =>
+    req<{ ok: boolean; started?: number; message?: string }>(
+      "/api/partners/outreach-batch",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ limit }),
+      },
+      15_000
+    ),
+
+  stopPartnerOutreachBatch: () =>
+    req<{ ok: boolean }>("/api/partners/outreach-stop", { method: "POST" }),
+
+  checkPartnerReplies: (autoReply?: boolean) =>
+    req<{ ok: boolean; checked?: number; newReplies?: number; draftsCreated?: number; aiRepliesSent?: number; message?: string }>(
+      "/api/partners/check-replies",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(autoReply !== undefined ? { autoReply } : {}),
+      },
+      180_000
+    ),
 };

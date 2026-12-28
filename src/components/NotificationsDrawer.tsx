@@ -9,6 +9,7 @@ interface NotificationsDrawerProps {
   onDismiss: (id: string) => void;
   onOpenPlaywright: () => void;
   onOpenComments: () => void;
+  onOpenPartners: () => void;
 }
 
 export function NotificationsDrawer({
@@ -17,6 +18,7 @@ export function NotificationsDrawer({
   onDismiss,
   onOpenPlaywright,
   onOpenComments,
+  onOpenPartners,
 }: NotificationsDrawerProps) {
   const active = notifications.filter((n) => !n.dismissed);
 
@@ -61,6 +63,7 @@ export function NotificationsDrawer({
             active.map((n) => {
               const isAuth = n.type === "auth_required";
               const isReplyApproval = n.type === "reply_approval";
+              const isPartnerReply = n.type === "partner_reply";
               return (
                 <div
                   key={n.id}
@@ -73,6 +76,8 @@ export function NotificationsDrawer({
                       tone={
                         isAuth
                           ? "error"
+                          : isPartnerReply
+                          ? "success"
                           : isReplyApproval
                           ? "primary"
                           : n.type === "reminder_reel"
@@ -82,6 +87,8 @@ export function NotificationsDrawer({
                     >
                       {isAuth
                         ? "2FA / Вход"
+                        : isPartnerReply
+                        ? "WhatsApp партнёр"
                         : isReplyApproval
                         ? "Одобрение ИИ"
                         : n.type === "reminder_reel"
@@ -97,6 +104,17 @@ export function NotificationsDrawer({
                     {n.body}
                   </p>
                   <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
+                    {isPartnerReply && (
+                      <M3Button
+                        variant="filled"
+                        onClick={() => {
+                          onClose();
+                          onOpenPartners();
+                        }}
+                      >
+                        Открыть диалог
+                      </M3Button>
+                    )}
                     {isReplyApproval && (
                       <M3Button
                         variant="filled"

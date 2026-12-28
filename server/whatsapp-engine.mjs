@@ -1,0 +1,506 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { chromium } from "playwright-core";
+import { generatePartnerReply } from "./deepseek-client.mjs";
+
+function randInt(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+async function humanDelay(page, minMs = 900, maxMs = 2100) {
+  await page.waitForTimeout(randInt(minMs, maxMs));
+}
+
+function findChromePath() {
+  const candidates = [
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    path.join(process.env.LOCALAPPDATA || "", "Google\\Chrome\\Application\\chrome.exe"),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return undefined;
+}
+
+export function createWhatsAppEngine(store, { onNotify, onStateChanged } = {}) {
+  let context = null;
+  let page = null;
+  let busy = false;
+  let batchRunning = false;
+  let batchCancel = false;
+
+  const profileDir = path.join(store.profilesDir, "whatsapp");
+
+  async function ensurePage() {
+    if (context && page && !page.isClosed()) {
+      return page;
+    }
+    fs.mkdirSync(profileDir, { recursive: true });
+    const executablePath = findChromePath();
+    context = await chromium.launchPersistentContext(profileDir, {
+      headless: false,
+      executablePath,
+      viewport: null,
+      args: [
+        "--disable-blink-features=AutomationControlled",
+        "--start-maximized",
+      ],
+    });
+    context.on("close", () => {
+      context = null;
+      page = null;
+    });
+    const pages = context.pages();
+    page = pages.length > 0 ? pages[0] : await context.newPage();
+    return page;
+  }
+
+  function isBrowserOpen() {
+    return Boolean(context && page && !page.isClosed());
+  }
+
+  async function detectLoginState(p) {
+    const loggedIn = await p
+      .locator('#pane-side, [data-testid="chat-list"], [aria-label="Список чатов"], [aria-label="Chat list"]')
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (loggedIn) return "logged_in";
+
+    const hasQr = await p
+      .locator('canvas[aria-label*="QR"], canvas[aria-label*="Scan"], div[data-ref]')
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (hasQr) return "needs_qr";
+
+    return "unknown";
+  }
+
+  async function openWhatsApp() {
+    const p = await ensurePage();
+    const currentUrl = p.url() || "";
+    if (!currentUrl.includes("web.whatsapp.com")) {
+      await p.goto("https://web.whatsapp.com/", {
+        waitUntil: "domcontentloaded",
+        timeout: 45_000,
+      });
+      await humanDelay(p, 2500, 4000);
+    } else {
+      await p.bringToFront().catch(() => {});
+    }
+
+    const st = await detectLoginState(p);
+    const msg =
+      st === "logged_in"
+        ? "WhatsApp Web подключён и готов к работе."
+        : "Отсканируйте QR-код в открывшемся окне Chrome (WhatsApp → Связанные устройства).";
+    store.setSessionStatus("whatsapp", st, msg);
+    onStateChanged?.();
+    return { ok: true, status: st, message: msg };
+  }
+
+  async function checkSession() {
+    if (!isBrowserOpen()) {
+      store.setSessionStatus("whatsapp", "unknown", "Окно WhatsApp Chrome не открыто.");
+      onStateChanged?.();
+      return { ok: false, status: "unknown", message: "Сначала откройте WhatsApp Web." };
+    }
+    const st = await detectLoginState(page);
+    const msg =
+      st === "logged_in"
+        ? "WhatsApp Web активен."
+        : st === "needs_qr"
+        ? "Требуется сканирование QR-кода."
+        : "Загружается WhatsApp Web...";
+    store.setSessionStatus("whatsapp", st, msg);
+    onStateChanged?.();
+    return { ok: st === "logged_in", status: st, message: msg };
+  }
+
+  async function typeWhatsAppMessage(p, composer, text) {
+    await composer.click({ timeout: 10_000 });
+    await humanDelay(p, 400, 800);
+    const lines = String(text || "").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].length > 0) {
+        await p.keyboard.insertText(lines[i]);
+      }
+      if (i < lines.length - 1) {
+        await p.keyboard.press("Shift+Enter");
+        await p.waitForTimeout(randInt(80, 180));
+      }
+    }
+    await humanDelay(p, 600, 1200);
+  }
+
+  async function sendOnOpenPage(p, partner, text) {
+    const cleanPhone = String(partner.phone || "").replace(/\D+/g, "");
+    if (!cleanPhone) {
+      return { ok: false, message: "Не указан номер телефона" };
+    }
+
+    await p.goto(`https://web.whatsapp.com/send?phone=${cleanPhone}`, {
+      waitUntil: "domcontentloaded",
+      timeout: 45_000,
+    });
+
+    const deadline = Date.now() + 35_000;
+    let foundComposer = null;
+    while (Date.now() < deadline) {
+      const invalidPopup = await p
+        .locator('div[role="dialog"]')
+        .filter({ hasText: /недействител|invalid|not on whatsapp|не зарегистрирован/i })
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (invalidPopup) {
+        return {
+          ok: false,
+          invalidNumber: true,
+          message: `Номер ${partner.displayPhone || cleanPhone} не найден в WhatsApp.`,
+        };
+      }
+
+      const composer = p.locator('footer div[contenteditable="true"]').last();
+      if (await composer.isVisible().catch(() => false)) {
+        foundComposer = composer;
+        break;
+      }
+
+      const hasQr = await p
+        .locator('canvas[aria-label*="QR"], div[data-ref]')
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (hasQr) {
+        store.setSessionStatus("whatsapp", "needs_qr", "Требуется повторный вход по QR-коду.");
+        return { ok: false, authRequired: true, message: "Отсканируйте QR-код в WhatsApp Web." };
+      }
+
+      await p.waitForTimeout(700);
+    }
+
+    if (!foundComposer) {
+      return { ok: false, message: "Не открылось поле ввода сообщения (таймаут WhatsApp Web)." };
+    }
+
+    await humanDelay(p, 700, 1400);
+    await typeWhatsAppMessage(p, foundComposer, text);
+
+    const sendBtn = p
+      .locator(
+        'footer button[aria-label="Отправить"], footer button[aria-label="Send"], footer span[data-icon="send"], footer span[data-icon="wds-ic-send-filled"]'
+      )
+      .last();
+    if (await sendBtn.isVisible().catch(() => false)) {
+      await sendBtn.click({ timeout: 8_000 });
+    } else {
+      await p.keyboard.press("Enter");
+    }
+
+    await humanDelay(p, 2200, 3600);
+    return { ok: true };
+  }
+
+  async function sendMessage(partnerId, text, options = {}) {
+    const partner = store.getPartners().find((item) => item.id === partnerId);
+    if (!partner) return { ok: false, message: "Магазин не найден" };
+    const cleanText = String(text || partner.initialPitch || "").trim();
+    if (!cleanText) return { ok: false, message: "Текст сообщения пуст" };
+    if (busy) return { ok: false, message: "WhatsApp/Playwright сейчас занят." };
+
+    const { by = "akimkhan", nextStatus: forcedStatus = null, clearPendingDraft = true } = options;
+
+    busy = true;
+    try {
+      const p = await ensurePage();
+      const res = await sendOnOpenPage(p, partner, cleanText);
+      if (!res.ok) {
+        if (res.invalidNumber) {
+          store.upsertPartner({ ...partner, status: "invalid_number" });
+          store.addLog(`[whatsapp] ${partner.name}: ${res.message}`, "warn");
+          onStateChanged?.();
+        }
+        return res;
+      }
+
+      const msgObj = {
+        id: crypto.randomUUID(),
+        direction: "out",
+        text: cleanText,
+        at: new Date().toISOString(),
+        by,
+      };
+      const nextStatus = forcedStatus || (partner.status === "new" ? "sent" : partner.status);
+      store.appendPartnerMessage(partnerId, msgObj, {
+        status: nextStatus,
+        lastContactedAt: msgObj.at,
+        ...(clearPendingDraft ? { pendingDraft: null } : {}),
+      });
+      store.addLog(`[whatsapp] Отправлено в ${partner.name}: «${cleanText.slice(0, 80)}»`, "info");
+      onStateChanged?.();
+      return { ok: true, message: `Сообщение отправлено в ${partner.name}!` };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      store.addLog(`[whatsapp] Ошибка отправки в ${partner.name}: ${msg}`, "error");
+      return { ok: false, message: msg };
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function startOutreachBatch({ limit = 5 } = {}) {
+    if (batchRunning || busy) {
+      return { ok: false, message: "Рассылка или другое действие уже выполняется." };
+    }
+    const maxCount = Math.min(6, Math.max(1, Number(limit) || 5));
+    const targets = store
+      .getPartners()
+      .filter((item) => item.status === "new")
+      .slice(0, maxCount);
+
+    if (targets.length === 0) {
+      return { ok: true, started: 0, message: "Нет новых магазинов со статусом «Новый»." };
+    }
+
+    batchRunning = true;
+    batchCancel = false;
+    store.addLog(
+      `[whatsapp] Запуск бережной рассылки на ${targets.length} магазинов (паузы 2–3.5 мин).`,
+      "info"
+    );
+    onStateChanged?.();
+
+    (async () => {
+      try {
+        for (let i = 0; i < targets.length; i++) {
+          if (batchCancel) {
+            store.addLog("[whatsapp] Рассылка остановлена пользователем.", "warn");
+            break;
+          }
+          const target = targets[i];
+          const res = await sendMessage(target.id, target.initialPitch);
+          if (res.authRequired) {
+            store.addLog("[whatsapp] Рассылка приостановлена — отсканируйте QR-код.", "error");
+            break;
+          }
+          if (i < targets.length - 1 && !batchCancel) {
+            const waitMs = randInt(120_000, 210_000);
+            store.addLog(
+              `[whatsapp] Пауза ${Math.round(waitMs / 1000)} сек перед следующим магазином...`,
+              "info"
+            );
+            await new Promise((resolve) => {
+              const stepCheck = setInterval(() => {
+                if (batchCancel) {
+                  clearInterval(stepCheck);
+                  clearTimeout(timer);
+                  resolve();
+                }
+              }, 1000);
+              const timer = setTimeout(() => {
+                clearInterval(stepCheck);
+                resolve();
+              }, waitMs);
+            });
+          }
+        }
+      } finally {
+        batchRunning = false;
+        batchCancel = false;
+        store.addLog("[whatsapp] Пакетная рассылка завершена.", "info");
+        onStateChanged?.();
+      }
+    })();
+
+    return {
+      ok: true,
+      started: targets.length,
+      message: `Запущена безопасная отправка на ${targets.length} магазинов (пауза 2–3.5 мин между чатами).`,
+    };
+  }
+
+  function stopBatch() {
+    batchCancel = true;
+    return { ok: true };
+  }
+
+  async function scrapeIncomingMessages(p) {
+    return p.evaluate(() => {
+      const nodes = Array.from(document.querySelectorAll(".message-in"));
+      const recent = nodes.slice(-6);
+      const out = [];
+      for (const el of recent) {
+        const textNode = el.querySelector(".selectable-text span, span.selectable-text");
+        const raw = textNode ? textNode.textContent : "";
+        const clean = String(raw || "").trim();
+        if (clean) out.push(clean.slice(0, 600));
+      }
+      return out;
+    });
+  }
+
+  async function checkIncomingReplies({ autoReply = false, siteStats = {} } = {}) {
+    if (busy) return { ok: false, message: "WhatsApp/Playwright сейчас занят." };
+    const activePartners = store
+      .getPartners()
+      .filter((item) => item.status === "sent" || item.status === "replied");
+
+    if (activePartners.length === 0) {
+      return { ok: true, checked: 0, newReplies: 0, message: "Нет активных диалогов для проверки." };
+    }
+
+    busy = true;
+    let checked = 0;
+    let newReplies = 0;
+    let draftsCreated = 0;
+    const aiRepliesSent = 0;
+
+    try {
+      const p = await ensurePage();
+      const loginState = await detectLoginState(p);
+      if (loginState === "needs_qr") {
+        store.setSessionStatus("whatsapp", "needs_qr", "Требуется QR-код WhatsApp Web.");
+        onStateChanged?.();
+        return { ok: false, authRequired: true, message: "Отсканируйте QR-код в WhatsApp Web." };
+      }
+
+      for (const partner of activePartners) {
+        const cleanPhone = String(partner.phone || "").replace(/\D+/g, "");
+        if (!cleanPhone) continue;
+        checked++;
+
+        await p.goto(`https://web.whatsapp.com/send?phone=${cleanPhone}`, {
+          waitUntil: "domcontentloaded",
+          timeout: 35_000,
+        });
+        await humanDelay(p, 2800, 4200);
+
+        const incoming = await scrapeIncomingMessages(p);
+        const existingTexts = new Set(
+          (partner.messages || [])
+            .filter((m) => m.direction === "in")
+            .map((m) => String(m.text || "").trim())
+        );
+
+        const freshIncoming = incoming.filter((txt) => !existingTexts.has(txt));
+        if (freshIncoming.length === 0) continue;
+
+        let latestPartner = partner;
+        for (const txt of freshIncoming) {
+          const msgObj = {
+            id: crypto.randomUUID(),
+            direction: "in",
+            text: txt,
+            at: new Date().toISOString(),
+            by: "partner",
+          };
+          latestPartner =
+            store.appendPartnerMessage(partner.id, msgObj, {
+              status: "replied",
+              lastIncomingAt: msgObj.at,
+            }) || latestPartner;
+          newReplies++;
+        }
+
+        const lastText = freshIncoming[freshIncoming.length - 1];
+        if (autoReply) {
+          const gen = await generatePartnerReply({
+            partner: latestPartner,
+            messages: latestPartner.messages || [],
+            siteStats,
+            settings: store.readState().settings,
+          });
+          if (gen.ok && gen.reply) {
+            const pendingDraft = {
+              id: crypto.randomUUID(),
+              text: gen.reply,
+              suggestedStatus: gen.suggestedStatus || null,
+              model: gen.model || "deepseek-flash",
+              createdAt: new Date().toISOString(),
+            };
+            store.upsertPartner({ ...latestPartner, pendingDraft });
+            draftsCreated++;
+            store.addLog(
+              `[whatsapp] Черновик DeepSeek для ${partner.name} поставлен на проверку (без автоотправки).`,
+              "info"
+            );
+            const draftNotif = store.createNotification({
+              type: "partner_reply",
+              platform: "whatsapp",
+              postId: null,
+              priority: "high",
+              title: `Черновик DeepSeek ждёт проверки (${partner.name})`,
+              body: gen.reply.slice(0, 140),
+            });
+            if (draftNotif) onNotify?.(draftNotif);
+          } else {
+            const notif = store.createNotification({
+              type: "partner_reply",
+              platform: "whatsapp",
+              postId: null,
+              priority: "high",
+              title: `Ответ от ${partner.name}`,
+              body: `«${lastText.slice(0, 140)}»`,
+            });
+            if (notif) onNotify?.(notif);
+          }
+        } else {
+          const notif = store.createNotification({
+            type: "partner_reply",
+            platform: "whatsapp",
+            postId: null,
+            priority: "high",
+            title: `Ответ от ${partner.name}`,
+            body: `«${lastText.slice(0, 140)}»`,
+          });
+          if (notif) onNotify?.(notif);
+        }
+      }
+
+      onStateChanged?.();
+      return {
+        ok: true,
+        checked,
+        newReplies,
+        draftsCreated,
+        aiRepliesSent,
+        message:
+          newReplies > 0
+            ? `Новых ответов: ${newReplies}${draftsCreated > 0 ? `, черновиков на проверку: ${draftsCreated}` : ""}.`
+            : `Проверено диалогов: ${checked}, новых ответов пока нет.`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      store.addLog(`[whatsapp] Ошибка проверки ответов: ${msg}`, "error");
+      return { ok: false, message: msg };
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function close() {
+    batchCancel = true;
+    if (context) {
+      await context.close().catch(() => {});
+      context = null;
+      page = null;
+    }
+  }
+
+  return {
+    openWhatsApp,
+    checkSession,
+    sendMessage,
+    startOutreachBatch,
+    stopBatch,
+    checkIncomingReplies,
+    isBrowserOpen,
+    isBusy: () => busy,
+    isBatchRunning: () => batchRunning,
+    close,
+  };
+}

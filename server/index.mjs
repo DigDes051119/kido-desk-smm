@@ -850,10 +850,12 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     supabaseSync.pullState(store).catch(() => {});
   }
 
-  // Auto-reconnect WhatsApp Baileys WebSocket if credentials already exist
-  whatsappEngine.connectIfSaved().catch((err) => {
-    store.addLog(`[whatsapp] Не удалось автоподключиться: ${err.message}`, "warn");
-  });
+  // Stagger WhatsApp Chrome startup slightly so Threads & WhatsApp don't contend on boot
+  setTimeout(() => {
+    whatsappEngine.connectIfSaved().catch((err) => {
+      store.addLog(`[whatsapp] Не удалось автоподключиться: ${err.message}`, "warn");
+    });
+  }, 3_500);
 
   // Keep Threads Chrome window persistently open on startup
   playwrightEngine.openBrowser("threads").catch((err) => {

@@ -167,6 +167,9 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
   let initializingPromise = null;
   let stateSyncTimer = null;
   let initialSyncTimer = null;
+  let readyWatchdogTimer = null;
+  let readyWatchdogChecks = 0;
+  let reloadAttempts = 0;
 
   let sendBusy = false;
   let syncBusy = false;
@@ -590,7 +593,67 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     }
   }
 
+  function clearReadyWatchdog() {
+    if (readyWatchdogTimer) {
+      clearInterval(readyWatchdogTimer);
+      readyWatchdogTimer = null;
+    }
+    readyWatchdogChecks = 0;
+  }
+
+  function startReadyWatchdog(activeClient) {
+    if (readyWatchdogTimer || client !== activeClient || connectionStatus === "logged_in") return;
+    readyWatchdogChecks = 0;
+    let triggeredManualSync = false;
+    readyWatchdogTimer = setInterval(async () => {
+      if (client !== activeClient || connectionStatus === "logged_in") {
+        clearReadyWatchdog();
+        return;
+      }
+      readyWatchdogChecks++;
+      const pupPage = activeClient.pupPage;
+      if (!pupPage) return;
+
+      try {
+        if (!triggeredManualSync) {
+          const kicked = await pupPage.evaluate(() => {
+            const hasPane = Boolean(document.querySelector("#pane-side"));
+            if (
+              hasPane &&
+              typeof window.WWebJS === "undefined" &&
+              typeof window.onAppStateHasSyncedEvent === "function"
+            ) {
+              window.onAppStateHasSyncedEvent();
+              return true;
+            }
+            return false;
+          });
+          if (kicked) {
+            triggeredManualSync = true;
+            store.addLog("[whatsapp] Автопробуждение синхронизации WhatsApp Chrome.", "info");
+            return;
+          }
+        }
+      } catch {
+        // Ignore transient evaluate errors during navigation
+      }
+
+      if (readyWatchdogChecks >= 6) {
+        clearReadyWatchdog();
+        if (client === activeClient && connectionStatus !== "logged_in" && reloadAttempts < 2) {
+          reloadAttempts++;
+          store.addLog(
+            "[whatsapp] Зависание на 100% — мягкая перезагрузка страницы WhatsApp Web...",
+            "warn"
+          );
+          pupPage.reload({ waitUntil: "load" }).catch(() => {});
+        }
+      }
+    }, 4_000);
+  }
+
   async function teardownClient() {
+    clearReadyWatchdog();
     if (!client) return;
     const active = client;
     client = null;
@@ -661,12 +724,16 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
       if (client !== activeClient || connectionStatus === "logged_in") return;
       const pct = Number.isFinite(Number(percent)) ? Math.round(Number(percent)) : 0;
       setStatus("connecting", `Загрузка чатов WhatsApp (${pct}%)...`);
+      if (pct >= 99) {
+        startReadyWatchdog(activeClient);
+      }
     });
 
     activeClient.on("authenticated", () => {
       if (client !== activeClient) return;
       qrDataUrl = null;
       setStatus("connecting", "Вход выполнен, загружаются чаты WhatsApp Web...");
+      startReadyWatchdog(activeClient);
     });
 
     activeClient.on("auth_failure", (errMsg) => {
@@ -690,6 +757,8 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
 
     activeClient.on("ready", () => {
       if (client !== activeClient) return;
+      clearReadyWatchdog();
+      reloadAttempts = 0;
       qrDataUrl = null;
       const user = activeClient.info?.wid?.user || "";
       connectedPhone = user ? `+${user}` : null;
@@ -746,6 +815,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
 
     activeClient.on("disconnected", (reason) => {
       if (client !== activeClient) return;
+      clearReadyWatchdog();
       client = null;
       qrDataUrl = null;
       connectedPhone = null;
@@ -848,6 +918,8 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
 
   async function logout() {
     manualDisconnect = true;
+    clearReadyWatchdog();
+    reloadAttempts = 0;
     if (initialSyncTimer) {
       clearTimeout(initialSyncTimer);
       initialSyncTimer = null;
@@ -1227,6 +1299,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
 
   async function close() {
     manualDisconnect = true;
+    clearReadyWatchdog();
     batchCancel = true;
     replyCancel = true;
     if (stateSyncTimer) {

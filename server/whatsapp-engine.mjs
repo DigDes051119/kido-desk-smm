@@ -454,13 +454,72 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         return out;
       }
 
-      let nodes = Array.from(document.querySelectorAll("#main .message-in"));
-      if (nodes.length === 0) {
-        nodes = Array.from(document.querySelectorAll('#main div[data-id^="false_"]'));
+      function extractSender(el) {
+        const preEl = el.querySelector("[data-pre-plain-text]");
+        const pre = preEl ? String(preEl.getAttribute("data-pre-plain-text") || "") : "";
+        const m = pre.match(/\]\s*([^:]+):\s*$/);
+        return m ? m[1].trim() : "";
       }
-      const recent = nodes.slice(-8);
+
+      const outgoingIconSel =
+        '[data-testid="tail-out"], [data-icon="tail-out"], [data-icon="msg-dblcheck"], [data-icon="msg-check"], [data-icon="msg-time"], [data-icon="status-dblcheck"], [data-icon="status-check"], [data-testid="msg-dblcheck"], [data-testid="msg-check"], [data-testid="msg-time"], [data-testid="status-dblcheck"], [data-testid="status-check"]';
+      const incomingIconSel = '[data-testid="tail-in"], [data-icon="tail-in"]';
+
+      function hasOutgoingMarker(el) {
+        return Boolean(
+          el.classList?.contains("message-out") ||
+            el.querySelector(".message-out") ||
+            el.querySelector(outgoingIconSel)
+        );
+      }
+
+      function hasIncomingMarker(el) {
+        return Boolean(
+          el.classList?.contains("message-in") ||
+            el.querySelector(".message-in") ||
+            el.querySelector(incomingIconSel)
+        );
+      }
+
+      const main = document.querySelector("#main");
+      const mainRect = main ? main.getBoundingClientRect() : null;
+
+      let rows = Array.from(document.querySelectorAll("#main [data-id]")).filter(
+        (el) =>
+          Boolean(el.querySelector('[data-testid="msg-container"]')) &&
+          !el.querySelector('[data-testid="system_message"]')
+      );
+      let usedLegacyFallback = false;
+      if (rows.length === 0) {
+        rows = Array.from(document.querySelectorAll("#main .message-in"));
+        usedLegacyFallback = true;
+      }
+
+      const mySenderNames = new Set();
+      for (const el of rows) {
+        if (hasOutgoingMarker(el)) {
+          const sender = extractSender(el);
+          if (sender) mySenderNames.add(sender);
+        }
+      }
+
+      const recent = rows.slice(-10);
       const out = [];
       for (const el of recent) {
+        if (!usedLegacyFallback) {
+          if (hasOutgoingMarker(el)) continue;
+          if (!hasIncomingMarker(el)) {
+            const sender = extractSender(el);
+            if (sender && mySenderNames.has(sender)) continue;
+            const boxEl = el.querySelector('[data-testid="msg-container"]') || el;
+            const rect = boxEl.getBoundingClientRect();
+            if (!mainRect || rect.width <= 0) continue;
+            const leftDist = rect.left - mainRect.left;
+            const rightDist = mainRect.right - rect.right;
+            if (!(leftDist < rightDist)) continue;
+          }
+        }
+
         const textRoot =
           el.querySelector(".copyable-text .selectable-text") ||
           el.querySelector(".selectable-text");

@@ -15,6 +15,77 @@ const MIN_CHAT_REPLY_COOLDOWN_MS = 3 * 60 * 1000;
 const AUTO_GREETING_RE =
   /спасибо[\s,]*что\s+написали|мы\s+скоро\s+ответим|ответим\s+в\s+ближайшее\s+время|сейчас\s+не\s+в\s+сети|вне\s+рабоч|благодарим\s+за\s+обращение|чем\s+я\s+могу\s+вам\s+помочь|чем\s+могу\s+помочь|кандай\s+жардам\s+бере\s+алам|автоматическ\w*\s+сообщени|оставьте\s+ваше\s+сообщение|вас\s+приветствует|для\s+оформления\s+заказа|консультанты\s+ответят|менеджер\w*\s+ответят|наш\s+график|режим\s+работы|добро\s+пожаловать\s+в|при\s+первой\s+же\s+возможности/i;
 
+function matchPartnerToSidebarRow(partner, rowTitle) {
+  const titleStr = String(rowTitle || "").trim();
+  if (!titleStr) return false;
+
+  const titleDigits = titleStr.replace(/\D+/g, "");
+  const phoneDigits = String(partner?.phone || "").replace(/\D+/g, "");
+  if (titleDigits.length >= 9 && phoneDigits.length >= 9) {
+    if (titleDigits.slice(-9) === phoneDigits.slice(-9)) return true;
+  }
+
+  const clean = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/[^a-zа-яё0-9]+/gi, "");
+  const tClean = clean(titleStr);
+  if (tClean.length < 3) return false;
+
+  const nameClean = clean(partner?.name || "");
+  if (nameClean.length >= 3 && (tClean === nameClean || nameClean.includes(tClean) || tClean.includes(nameClean))) {
+    return true;
+  }
+
+  const siteRaw = String(partner?.websiteOrIg || "").toLowerCase().trim();
+  const domainStem = clean(siteRaw.replace(/^@/, "").split(/[./\s]/)[0] || "");
+  if (domainStem.length >= 3 && (tClean === domainStem || domainStem.includes(tClean) || tClean.includes(domainStem))) {
+    return true;
+  }
+
+  return false;
+}
+
+function previewDiffersFromLastStored(partner, previewText) {
+  const cleanPreview = String(previewText || "")
+    .toLowerCase()
+    .replace(/\u200e|\u200f/g, "")
+    .replace(/…|\.\.\./g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleanPreview) return false;
+
+  const msgs = Array.isArray(partner?.messages) ? partner.messages : [];
+  if (msgs.length === 0) return true;
+  const lastMsg = msgs[msgs.length - 1];
+  const cleanLast = String(lastMsg?.text || "")
+    .toLowerCase()
+    .replace(/\u200e|\u200f/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // If the preview clearly matches our last stored message (or vice versa), nothing changed
+  const sampleLen = Math.min(20, cleanPreview.length, cleanLast.length);
+  if (sampleLen >= 6) {
+    if (
+      cleanLast.startsWith(cleanPreview.slice(0, sampleLen)) ||
+      cleanPreview.startsWith(cleanLast.slice(0, sampleLen))
+    ) {
+      return false;
+    }
+  }
+
+  // Also ignore unchanged WhatsApp Business auto-greeting preview already stored
+  if (isBusinessAutoGreeting(cleanPreview)) {
+    const alreadyHasSameGreeting = msgs.some(
+      (m) => m.direction === "in" && isBusinessAutoGreeting(m.text)
+    );
+    if (alreadyHasSameGreeting) return false;
+  }
+
+  return true;
+}
+
 function normalizeForDedupe(str) {
   return String(str || "").toLowerCase().replace(/\s+/g, " ").trim();
 }
@@ -671,10 +742,74 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     return "timeout";
   }
 
+  async function scrapeSidebarChats(p) {
+    return p.evaluate(() => {
+      let rows = Array.from(document.querySelectorAll('#pane-side [role="listitem"]'));
+      if (rows.length === 0) {
+        rows = Array.from(document.querySelectorAll('#pane-side [data-testid="cell-frame-container"]'));
+      }
+      return rows.map((row, index) => {
+        const titleEl =
+          row.querySelector('[data-testid="cell-frame-title"] span[title]') ||
+          row.querySelector('span[dir="auto"][title]') ||
+          row.querySelector('[data-testid="cell-frame-title"]');
+        const title = String(titleEl?.getAttribute?.("title") || titleEl?.textContent || "").trim();
+
+        const secondaryEl = row.querySelector('[data-testid="cell-frame-secondary"]');
+        const preview = String(secondaryEl?.textContent || "")
+          .replace(/\u200e|\u200f/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        const isTyping = /печатает|typing|записывает|recording/i.test(preview);
+        const hasUnread = Boolean(
+          row.querySelector(
+            '[data-testid="icon-unread-count"], [aria-label*="непрочитан" i], [aria-label*="unread" i]'
+          )
+        );
+
+        return { index, title, preview, hasUnread, isTyping };
+      });
+    });
+  }
+
+  async function openPartnerFromSidebar(p, rowIndex, partner) {
+    try {
+      const listLoc = p.locator('#pane-side [role="listitem"]');
+      const count = await listLoc.count().catch(() => 0);
+      const targetRow =
+        count > rowIndex
+          ? listLoc.nth(rowIndex)
+          : p.locator('#pane-side [data-testid="cell-frame-container"]').nth(rowIndex);
+      if (await targetRow.isVisible().catch(() => false)) {
+        await humanMoveAndClick(p, targetRow, 8_000);
+        await humanDelay(p, 1200, 2000);
+        const headerText = await p
+          .locator("#main header")
+          .first()
+          .textContent()
+          .catch(() => "");
+        if (headerText && matchPartnerToSidebarRow(partner, headerText)) {
+          return true;
+        }
+        // Even if header differs slightly, if composer is visible and we clicked the row, accept it
+        const composerVisible = await p
+          .locator('footer div[contenteditable="true"]')
+          .last()
+          .isVisible()
+          .catch(() => false);
+        if (composerVisible && headerText) return true;
+      }
+    } catch {
+      // Fallback to goto below
+    }
+    return false;
+  }
+
   async function checkIncomingReplies({
     autoReply = false,
     siteStats = {},
-    maxReplies = MAX_AI_REPLIES_PER_RUN,
+    forceFullScan = false,
   } = {}) {
     if (busy || batchRunning) {
       return {
@@ -692,6 +827,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         ok: true,
         checked: 0,
         newReplies: 0,
+        draftsCreated: 0,
         aiRepliesSent: 0,
         skippedAutoGreetings: 0,
         hasMoreUnanswered: false,
@@ -710,6 +846,15 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
 
     try {
       const p = await ensurePage();
+      const currentUrl = (p.url() || "").toLowerCase();
+      if (!currentUrl.includes("web.whatsapp.com")) {
+        await p.goto("https://web.whatsapp.com/", {
+          waitUntil: "domcontentloaded",
+          timeout: 45_000,
+        });
+        await humanDelay(p, 2500, 4000);
+      }
+
       const loginState = await detectLoginState(p);
       if (loginState === "needs_qr") {
         store.setSessionStatus("whatsapp", "needs_qr", "Требуется QR-код WhatsApp Web.");
@@ -717,19 +862,69 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         return { ok: false, authRequired: true, message: "Отсканируйте QR-код в WhatsApp Web." };
       }
 
-      for (let idx = 0; idx < activePartners.length; idx++) {
-        const partner = activePartners[idx];
+      const sidebarRows = await scrapeSidebarChats(p);
+      const sidebarMatchById = new Map();
+      for (const partner of activePartners) {
+        const matched = sidebarRows.find((r) => matchPartnerToSidebarRow(partner, r.title));
+        if (matched) sidebarMatchById.set(partner.id, matched);
+      }
+
+      let targets = [];
+      if (forceFullScan) {
+        targets = activePartners;
+      } else {
+        for (const partner of activePartners) {
+          const row = sidebarMatchById.get(partner.id);
+          if (row?.isTyping) {
+            continue;
+          }
+          const needsDraftForExisting =
+            autoReply &&
+            hasUnansweredHumanMessage(partner) &&
+            (!partner.pendingDraft || partner.pendingDraft.status === "rejected");
+          const hasUnreadOrNew =
+            Boolean(row?.hasUnread) ||
+            (Boolean(row?.preview) && previewDiffersFromLastStored(partner, row.preview));
+          if (hasUnreadOrNew || needsDraftForExisting) {
+            targets.push(partner);
+          }
+        }
+
+        if (targets.length === 0) {
+          return {
+            ok: true,
+            checked: 0,
+            newReplies: 0,
+            draftsCreated: 0,
+            aiRepliesSent: 0,
+            skippedAutoGreetings: 0,
+            hasMoreUnanswered: false,
+            message: "Новых сообщений в списке чатов нет.",
+          };
+        }
+      }
+
+      for (let idx = 0; idx < targets.length; idx++) {
+        const partner = targets[idx];
         const cleanPhone = String(partner.phone || "").replace(/\D+/g, "");
         if (!cleanPhone) continue;
         if (idx > 0) {
-          await humanDelay(p, 4000, 8000);
+          await humanDelay(p, 2500, 4500);
         }
         checked++;
 
-        await p.goto(`https://web.whatsapp.com/send?phone=${cleanPhone}`, {
-          waitUntil: "domcontentloaded",
-          timeout: 35_000,
-        });
+        const matchedRow = sidebarMatchById.get(partner.id);
+        let openedViaSidebar = false;
+        if (matchedRow) {
+          openedViaSidebar = await openPartnerFromSidebar(p, matchedRow.index, partner);
+        }
+
+        if (!openedViaSidebar) {
+          await p.goto(`https://web.whatsapp.com/send?phone=${cleanPhone}`, {
+            waitUntil: "domcontentloaded",
+            timeout: 35_000,
+          });
+        }
 
         const chatState = await waitForChatReady(p, 25_000);
         if (chatState === "needs_qr") {

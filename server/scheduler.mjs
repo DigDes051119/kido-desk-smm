@@ -27,7 +27,7 @@ export function createScheduler(
   let timer = null;
   let running = false;
   let nextReplyCheckAtMs = 0;
-  let nextWhatsappCheckAtMs = Date.now() + 20 * 1000;
+  let nextWhatsappCheckAtMs = Date.now() + 25 * 1000;
   let nextAgentOutreachAtMs = Date.now() + 3 * 60 * 1000;
 
   function triggerWhatsappCheckSoon() {
@@ -196,8 +196,9 @@ export function createScheduler(
           await whatsappEngine.checkIncomingReplies({
             autoReply: Boolean(state.settings.whatsappAutoReply),
             siteStats,
+            forceFullScan: false,
           });
-          nextWhatsappCheckAtMs = now + randomInt(3, 6) * 60 * 1000;
+          nextWhatsappCheckAtMs = now + randomInt(120, 180) * 1000;
           onRuntimeChanged?.();
         }
       }

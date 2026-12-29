@@ -433,21 +433,92 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
 
   async function scrapeIncomingMessages(p) {
     return p.evaluate(() => {
-      const nodes = Array.from(document.querySelectorAll(".message-in"));
-      const recent = nodes.slice(-6);
+      function extractTextWithEmoji(root) {
+        let out = "";
+        const walker = document.createTreeWalker(
+          root,
+          NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
+        );
+        let node = walker.nextNode();
+        while (node) {
+          if (node.nodeType === Node.TEXT_NODE) {
+            out += node.textContent || "";
+          } else if (node.nodeType === Node.ELEMENT_NODE && node.tagName === "IMG") {
+            const alt = node.getAttribute("alt");
+            if (alt) out += alt;
+          } else if (node.nodeType === Node.ELEMENT_NODE && node.tagName === "BR") {
+            out += "\n";
+          }
+          node = walker.nextNode();
+        }
+        return out;
+      }
+
+      let nodes = Array.from(document.querySelectorAll("#main .message-in"));
+      if (nodes.length === 0) {
+        nodes = Array.from(document.querySelectorAll('#main div[data-id^="false_"]'));
+      }
+      const recent = nodes.slice(-8);
       const out = [];
       for (const el of recent) {
-        const textNode = el.querySelector(".selectable-text span, span.selectable-text");
-        const raw = textNode ? textNode.textContent : "";
-        const clean = String(raw || "").trim();
+        const textRoot =
+          el.querySelector(".copyable-text .selectable-text") ||
+          el.querySelector(".selectable-text");
+        let raw = "";
+        if (textRoot) {
+          raw = extractTextWithEmoji(textRoot);
+        } else {
+          const fallbackEl = el.querySelector('[data-testid="msg-container"]') || el;
+          raw = String(fallbackEl.innerText || fallbackEl.textContent || "")
+            .replace(/\s*\b\d{1,2}:\d{2}\s*$/g, "")
+            .trim();
+        }
+        const clean = String(raw || "")
+          .replace(/\u200e|\u200f/g, "")
+          .replace(/[ \t]+/g, " ")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim();
         if (clean) out.push(clean.slice(0, 600));
       }
       return out;
     });
   }
 
+  async function waitForChatReady(p, timeoutMs = 25_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const invalidPopup = await p
+        .locator('div[role="dialog"]')
+        .filter({ hasText: /недействител|invalid|not on whatsapp|не зарегистрирован/i })
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (invalidPopup) return "invalid";
+
+      const hasQr = await p
+        .locator('canvas[aria-label*="QR"], div[data-ref]')
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (hasQr) return "needs_qr";
+
+      const composer = p.locator('footer div[contenteditable="true"]').last();
+      if (await composer.isVisible().catch(() => false)) {
+        return "ready";
+      }
+
+      await p.waitForTimeout(700);
+    }
+    return "timeout";
+  }
+
   async function checkIncomingReplies({ autoReply = false, siteStats = {} } = {}) {
-    if (busy) return { ok: false, message: "WhatsApp/Playwright сейчас занят." };
+    if (busy || batchRunning) {
+      return {
+        ok: false,
+        message: "WhatsApp сейчас занят (идёт отправка или рассылка). Попробуйте через минуту.",
+      };
+    }
     const activePartners = store
       .getPartners()
       .filter((item) => item.status === "sent" || item.status === "replied");
@@ -484,7 +555,21 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
           waitUntil: "domcontentloaded",
           timeout: 35_000,
         });
-        await humanDelay(p, 2800, 4200);
+
+        const chatState = await waitForChatReady(p, 25_000);
+        if (chatState === "needs_qr") {
+          store.setSessionStatus("whatsapp", "needs_qr", "Требуется QR-код WhatsApp Web.");
+          onStateChanged?.();
+          return { ok: false, authRequired: true, message: "Отсканируйте QR-код в WhatsApp Web." };
+        }
+        if (chatState !== "ready") {
+          store.addLog(
+            `[whatsapp] Чат ${partner.name} не загрузился при проверке (${chatState}).`,
+            "warn"
+          );
+          continue;
+        }
+        await humanDelay(p, 1500, 2500);
 
         const incoming = await scrapeIncomingMessages(p);
         const existingTexts = new Set(

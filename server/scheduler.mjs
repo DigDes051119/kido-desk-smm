@@ -19,10 +19,15 @@ function randomInt(min, max) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
-export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeChanged, onPostUpdated } = {}) {
+export function createScheduler(
+  store,
+  playwrightEngine,
+  { whatsappEngine, kidoAdmin, onNotify, onRuntimeChanged, onPostUpdated } = {}
+) {
   let timer = null;
   let running = false;
   let nextReplyCheckAtMs = 0;
+  let nextWhatsappCheckAtMs = Date.now() + 2 * 60 * 1000;
 
   async function tick() {
     if (running) return;
@@ -154,6 +159,36 @@ export function createScheduler(store, playwrightEngine, { onNotify, onRuntimeCh
             // Caught up — next profile check in a random 45–70 min window
             nextReplyCheckAtMs = now + randomInt(45, 70) * 60 * 1000;
           }
+        }
+      }
+
+      // 4. Auto-check incoming WhatsApp partner replies (generates DeepSeek drafts for approval, never auto-sends)
+      if (
+        whatsappEngine &&
+        !isNightTimeBishkek(now) &&
+        now >= nextWhatsappCheckAtMs &&
+        !whatsappEngine.isBusy() &&
+        !whatsappEngine.isBatchRunning()
+      ) {
+        const waReady =
+          whatsappEngine.isBrowserOpen() ||
+          state.playwrightState?.whatsapp?.status === "logged_in";
+        const hasActivePartners = (state.partners || []).some(
+          (item) => item.status === "sent" || item.status === "replied"
+        );
+        if (waReady && hasActivePartners) {
+          const siteStats = kidoAdmin
+            ? await kidoAdmin
+                .getOverview()
+                .then((o) => o.analytics?.traffic || {})
+                .catch(() => ({}))
+            : {};
+          await whatsappEngine.checkIncomingReplies({
+            autoReply: Boolean(state.settings.whatsappAutoReply),
+            siteStats,
+          });
+          nextWhatsappCheckAtMs = now + randomInt(8, 14) * 60 * 1000;
+          onRuntimeChanged?.();
         }
       }
     } catch (err) {

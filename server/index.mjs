@@ -67,6 +67,8 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     onStateChanged: syncRuntime,
   });
   const scheduler = createScheduler(store, playwrightEngine, {
+    whatsappEngine,
+    kidoAdmin,
     onNotify: notifyWithSync,
     onRuntimeChanged: syncRuntime,
     onPostUpdated: (post) => supabaseSync.pushPost(post),

@@ -235,7 +235,7 @@ ${
       },
       body: JSON.stringify({
         model,
-        max_tokens: 180,
+        max_tokens: 600,
         temperature: 0.65,
         messages: [
           { role: "system", content: systemPrompt },
@@ -253,7 +253,9 @@ ${
       };
     }
 
-    let reply = String(data?.choices?.[0]?.message?.content || "").trim();
+    const choice = data?.choices?.[0];
+    const finishReason = choice?.finish_reason;
+    let reply = String(choice?.message?.content || "").trim();
     let suggestedStatus = null;
     if (/\[STATUS:agreed\]/i.test(reply)) {
       suggestedStatus = "agreed";
@@ -263,6 +265,15 @@ ${
       reply = reply.replace(/\[STATUS:declined\]/gi, "").trim();
     }
     reply = sanitizeWhatsAppReply(reply);
+
+    if (finishReason === "length" && reply && !/[.!?]$/.test(reply)) {
+      const lastEnd = Math.max(reply.lastIndexOf("."), reply.lastIndexOf("!"), reply.lastIndexOf("?"));
+      if (lastEnd >= 25) {
+        reply = reply.slice(0, lastEnd + 1).trim();
+      } else {
+        return { ok: false, error: "DeepSeek оборвал ответ по длине" };
+      }
+    }
 
     if (!reply) {
       return { ok: false, error: "DeepSeek вернул пустой ответ" };

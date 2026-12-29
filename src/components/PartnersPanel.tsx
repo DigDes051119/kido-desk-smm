@@ -297,13 +297,13 @@ export function PartnersPanel() {
               void runAction(
                 () => api.updateSettings({ whatsappAutoReply: e.target.checked }),
                 e.target.checked
-                  ? "Подготовка черновиков DeepSeek включена (без автоотправки)."
-                  : "Подготовка черновиков DeepSeek выключена."
+                  ? "Автономные ответы DeepSeek включены (с антибан-паузами и пропуском автоответчиков)."
+                  : "Автономные ответы DeepSeek выключены."
               )
             }
             style={{ width: 17, height: 17, accentColor: "#007de4" }}
           />
-          Готовить черновик DeepSeek на проверку (без автоотправки в WhatsApp)
+          Автономно отвечать магазинам через DeepSeek (с антибан-паузами и пропуском автоответчиков)
         </label>
       </div>
 

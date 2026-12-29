@@ -6,6 +6,79 @@ import { generatePartnerReply } from "./deepseek-client.mjs";
 import { buildPartnerPitch, getBishkekTimeContext } from "./seed-partners.mjs";
 
 const MAX_COLD_PER_DAY = 10;
+const MAX_AI_REPLIES_PER_RUN = 2;
+const MAX_AI_REPLIES_PER_HOUR = 6;
+const MAX_AI_REPLIES_PER_DAY = 25;
+const MAX_AI_REPLIES_PER_PARTNER = 8;
+const MIN_CHAT_REPLY_COOLDOWN_MS = 3 * 60 * 1000;
+
+const AUTO_GREETING_RE =
+  /спасибо[\s,]*что\s+написали|мы\s+скоро\s+ответим|ответим\s+в\s+ближайшее\s+время|сейчас\s+не\s+в\s+сети|вне\s+рабоч|благодарим\s+за\s+обращение|чем\s+я\s+могу\s+вам\s+помочь|чем\s+могу\s+помочь|кандай\s+жардам\s+бере\s+алам|автоматическ\w*\s+сообщени|оставьте\s+ваше\s+сообщение/i;
+
+export function isBusinessAutoGreeting(text) {
+  return AUTO_GREETING_RE.test(String(text || ""));
+}
+
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function countAiRepliesStats(partners) {
+  const now = Date.now();
+  const hourAgo = now - 60 * 60 * 1000;
+  const todayKey = bishkekDateKey(now);
+  let lastHour = 0;
+  let today = 0;
+  for (const partner of partners || []) {
+    for (const m of partner.messages || []) {
+      if (m.direction !== "out" || m.by !== "ai" || !m.at) continue;
+      const ms = new Date(m.at).getTime();
+      if (Number.isNaN(ms)) continue;
+      if (ms >= hourAgo) lastHour++;
+      if (bishkekDateKey(ms) === todayKey) today++;
+    }
+  }
+  return { lastHour, today };
+}
+
+function countAiTurnsForPartner(partner) {
+  return (partner?.messages || []).filter((m) => m.direction === "out" && m.by === "ai").length;
+}
+
+function hasUnansweredHumanMessage(partner) {
+  if (!partner || !["replied", "sent"].includes(partner.status)) return false;
+  const msgs = Array.isArray(partner.messages) ? partner.messages : [];
+  if (msgs.length === 0) return false;
+
+  const lastMsg = msgs[msgs.length - 1];
+  if (lastMsg.direction !== "in") return false;
+
+  // Collect trailing incoming messages since our last outgoing message
+  const trailingIn = [];
+  let lastOutMs = NaN;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].direction === "in") {
+      trailingIn.push(msgs[i]);
+    } else {
+      lastOutMs = msgs[i].at ? new Date(msgs[i].at).getTime() : NaN;
+      break;
+    }
+  }
+
+  const hasHuman = trailingIn.some((m) => !isBusinessAutoGreeting(m.text));
+  if (!hasHuman) return false;
+
+  if (Number.isFinite(lastOutMs) && Date.now() - lastOutMs < MIN_CHAT_REPLY_COOLDOWN_MS) {
+    return false;
+  }
+
+  return true;
+}
 
 function bishkekDateKey(tsMs) {
   return new Date(tsMs + 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -182,7 +255,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
       const line = lines[i];
       for (let j = 0; j < line.length; j++) {
         const ch = line[j];
-        await p.keyboard.type(ch, { delay: randInt(35, 95) });
+        await p.keyboard.type(ch, { delay: randInt(40, 105) });
         if (ch === "." || ch === "!" || ch === "?" || ch === ",") {
           await p.waitForTimeout(randInt(180, 420));
         } else if (ch === " " && Math.random() < 0.1) {
@@ -571,26 +644,41 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     return "timeout";
   }
 
-  async function checkIncomingReplies({ autoReply = false, siteStats = {} } = {}) {
+  async function checkIncomingReplies({
+    autoReply = false,
+    siteStats = {},
+    maxReplies = MAX_AI_REPLIES_PER_RUN,
+  } = {}) {
     if (busy || batchRunning) {
       return {
         ok: false,
         message: "WhatsApp сейчас занят (идёт отправка или рассылка). Попробуйте через минуту.",
       };
     }
-    const activePartners = store
-      .getPartners()
-      .filter((item) => item.status === "sent" || item.status === "replied");
+    const allPartners = store.getPartners();
+    const activePartners = shuffleArray(
+      allPartners.filter((item) => item.status === "sent" || item.status === "replied")
+    );
 
     if (activePartners.length === 0) {
-      return { ok: true, checked: 0, newReplies: 0, message: "Нет активных диалогов для проверки." };
+      return {
+        ok: true,
+        checked: 0,
+        newReplies: 0,
+        aiRepliesSent: 0,
+        skippedAutoGreetings: 0,
+        hasMoreUnanswered: false,
+        message: "Нет активных диалогов для проверки.",
+      };
     }
 
     busy = true;
     let checked = 0;
     let newReplies = 0;
-    let draftsCreated = 0;
-    const aiRepliesSent = 0;
+    let aiRepliesSent = 0;
+    let skippedAutoGreetings = 0;
+    let consecutiveSendFailures = 0;
+    let hasMoreUnanswered = false;
 
     try {
       const p = await ensurePage();
@@ -638,56 +726,37 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         );
 
         const freshIncoming = incoming.filter((txt) => !existingTexts.has(txt));
-        if (freshIncoming.length === 0) continue;
-
         let latestPartner = partner;
-        for (const txt of freshIncoming) {
-          const msgObj = {
-            id: crypto.randomUUID(),
-            direction: "in",
-            text: txt,
-            at: new Date().toISOString(),
-            by: "partner",
-          };
-          latestPartner =
-            store.appendPartnerMessage(partner.id, msgObj, {
-              status: "replied",
-              lastIncomingAt: msgObj.at,
-            }) || latestPartner;
-          newReplies++;
-        }
 
-        const lastText = freshIncoming[freshIncoming.length - 1];
-        if (autoReply) {
-          const gen = await generatePartnerReply({
-            partner: latestPartner,
-            messages: latestPartner.messages || [],
-            siteStats,
-            settings: store.readState().settings,
-          });
-          if (gen.ok && gen.reply) {
-            const pendingDraft = {
+        if (freshIncoming.length > 0) {
+          const allAutoGreeting = freshIncoming.every((txt) => isBusinessAutoGreeting(txt));
+          for (const txt of freshIncoming) {
+            const isAuto = isBusinessAutoGreeting(txt);
+            const msgObj = {
               id: crypto.randomUUID(),
-              text: gen.reply,
-              suggestedStatus: gen.suggestedStatus || null,
-              model: gen.model || "deepseek-flash",
-              createdAt: new Date().toISOString(),
+              direction: "in",
+              text: txt,
+              at: new Date().toISOString(),
+              by: "partner",
+              ...(isAuto ? { isAutoGreeting: true } : {}),
             };
-            store.upsertPartner({ ...latestPartner, pendingDraft });
-            draftsCreated++;
+            const nextStatus = allAutoGreeting && latestPartner.status === "sent" ? "sent" : "replied";
+            latestPartner =
+              store.appendPartnerMessage(partner.id, msgObj, {
+                status: nextStatus,
+                lastIncomingAt: msgObj.at,
+                ...(allAutoGreeting ? { pendingDraft: null } : {}),
+              }) || latestPartner;
+            newReplies++;
+          }
+
+          const lastText = freshIncoming[freshIncoming.length - 1];
+          if (allAutoGreeting) {
+            skippedAutoGreetings++;
             store.addLog(
-              `[whatsapp] Черновик DeepSeek для ${partner.name} поставлен на проверку (без автоотправки).`,
+              `[whatsapp] Автоприветствие WhatsApp Business у ${partner.name} — пропускаем автоответ, ждём живого менеджера.`,
               "info"
             );
-            const draftNotif = store.createNotification({
-              type: "partner_reply",
-              platform: "whatsapp",
-              postId: null,
-              priority: "high",
-              title: `Черновик DeepSeek ждёт проверки (${partner.name})`,
-              body: gen.reply.slice(0, 140),
-            });
-            if (draftNotif) onNotify?.(draftNotif);
           } else {
             const notif = store.createNotification({
               type: "partner_reply",
@@ -699,30 +768,151 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
             });
             if (notif) onNotify?.(notif);
           }
-        } else {
-          const notif = store.createNotification({
+        }
+
+        if (!autoReply) continue;
+        if (!hasUnansweredHumanMessage(latestPartner)) continue;
+
+        if (countAiTurnsForPartner(latestPartner) >= MAX_AI_REPLIES_PER_PARTNER) {
+          const takeoverNotif = store.createNotification({
             type: "partner_reply",
             platform: "whatsapp",
             postId: null,
             priority: "high",
-            title: `Ответ от ${partner.name}`,
-            body: `«${lastText.slice(0, 140)}»`,
+            title: `Диалог с ${partner.name} требует личного участия (8+ ответов ИИ)`,
+            body: "Достигнут безопасный лимит автономных ответов в одном чате.",
           });
-          if (notif) onNotify?.(notif);
+          if (takeoverNotif) onNotify?.(takeoverNotif);
+          continue;
+        }
+
+        const aiStats = countAiRepliesStats(store.getPartners());
+        if (
+          aiRepliesSent >= maxReplies ||
+          aiStats.lastHour >= MAX_AI_REPLIES_PER_HOUR ||
+          aiStats.today >= MAX_AI_REPLIES_PER_DAY
+        ) {
+          hasMoreUnanswered = true;
+          continue;
+        }
+
+        if (aiRepliesSent > 0) {
+          const pauseMs = randInt(90_000, 210_000);
+          store.addLog(
+            `[whatsapp] Антибан-пауза ${Math.round(pauseMs / 1000)} сек перед автоответом в ${partner.name}...`,
+            "info"
+          );
+          await p.waitForTimeout(pauseMs);
+        }
+
+        const gen = await generatePartnerReply({
+          partner: latestPartner,
+          messages: latestPartner.messages || [],
+          siteStats,
+          settings: store.readState().settings,
+        });
+
+        if (!gen.ok || !gen.reply) {
+          store.addLog(
+            `[whatsapp] DeepSeek не смог подготовить ответ для ${partner.name}: ${gen.error || "пустой ответ"}`,
+            "warn"
+          );
+          continue;
+        }
+
+        // Human reading & thinking pause while the chat is open
+        store.addLog(
+          `[whatsapp] Читаю переписку с ${partner.name} и думаю перед набором...`,
+          "info"
+        );
+        await humanDelay(p, 12_000, 28_000);
+
+        const composer = p.locator('footer div[contenteditable="true"]').last();
+        if (!(await composer.isVisible().catch(() => false))) {
+          consecutiveSendFailures++;
+          store.addLog(
+            `[whatsapp] Не найдено поле ввода для автоответа в ${partner.name}.`,
+            "warn"
+          );
+          if (consecutiveSendFailures >= 2) {
+            store.addLog("[whatsapp] Стоп-кран: 2 ошибки автоответа подряд.", "warn");
+            break;
+          }
+          continue;
+        }
+
+        try {
+          await typeWhatsAppMessage(p, composer, gen.reply);
+          const sendBtn = p
+            .locator(
+              'footer button[aria-label="Отправить"], footer button[aria-label="Send"], footer span[data-icon="send"], footer span[data-icon="wds-ic-send-filled"]'
+            )
+            .last();
+          if (await sendBtn.isVisible().catch(() => false)) {
+            await humanMoveAndClick(p, sendBtn, 8_000);
+          } else {
+            await p.keyboard.press("Enter");
+          }
+          await humanDelay(p, 2400, 4000);
+
+          const outMsg = {
+            id: crypto.randomUUID(),
+            direction: "out",
+            text: gen.reply,
+            at: new Date().toISOString(),
+            by: "ai",
+          };
+          const nextStatus = gen.suggestedStatus || "replied";
+          store.appendPartnerMessage(partner.id, outMsg, {
+            status: nextStatus,
+            lastContactedAt: outMsg.at,
+            pendingDraft: null,
+          });
+          aiRepliesSent++;
+          consecutiveSendFailures = 0;
+
+          store.addLog(
+            `[whatsapp] Автоответ DeepSeek отправлен в ${partner.name}: «${gen.reply.slice(0, 100)}»`,
+            "info"
+          );
+          const sentNotif = store.createNotification({
+            type: "partner_reply",
+            platform: "whatsapp",
+            postId: null,
+            priority: "normal",
+            title: `ИИ ответил ${partner.name}`,
+            body: gen.reply.slice(0, 140),
+          });
+          if (sentNotif) onNotify?.(sentNotif);
+        } catch (sendErr) {
+          consecutiveSendFailures++;
+          const errMsg = sendErr instanceof Error ? sendErr.message : String(sendErr);
+          store.addLog(
+            `[whatsapp] Ошибка автоответа в ${partner.name}: ${errMsg}`,
+            "error"
+          );
+          if (consecutiveSendFailures >= 2) {
+            store.addLog("[whatsapp] Стоп-кран: 2 ошибки автоответа подряд.", "warn");
+            break;
+          }
         }
       }
 
       onStateChanged?.();
+      const parts = [];
+      parts.push(`Проверено диалогов: ${checked}`);
+      if (newReplies > 0) parts.push(`новых сообщений: ${newReplies}`);
+      if (aiRepliesSent > 0) parts.push(`автоответов DeepSeek: ${aiRepliesSent}`);
+      if (skippedAutoGreetings > 0) parts.push(`автоприветствий пропущено: ${skippedAutoGreetings}`);
+      if (hasMoreUnanswered) parts.push("остальные в очереди с антибан-паузой");
       return {
         ok: true,
         checked,
         newReplies,
-        draftsCreated,
         aiRepliesSent,
-        message:
-          newReplies > 0
-            ? `Новых ответов: ${newReplies}${draftsCreated > 0 ? `, черновиков на проверку: ${draftsCreated}` : ""}.`
-            : `Проверено диалогов: ${checked}, новых ответов пока нет.`,
+        skippedAutoGreetings,
+        hasMoreUnanswered,
+        message: `${parts.join(", ")}.`,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

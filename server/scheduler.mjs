@@ -183,11 +183,15 @@ export function createScheduler(
                 .then((o) => o.analytics?.traffic || {})
                 .catch(() => ({}))
             : {};
-          await whatsappEngine.checkIncomingReplies({
+          const waRes = await whatsappEngine.checkIncomingReplies({
             autoReply: Boolean(state.settings.whatsappAutoReply),
             siteStats,
           });
-          nextWhatsappCheckAtMs = now + randomInt(8, 14) * 60 * 1000;
+          if (waRes?.hasMoreUnanswered) {
+            nextWhatsappCheckAtMs = now + randomInt(4, 8) * 60 * 1000;
+          } else {
+            nextWhatsappCheckAtMs = now + randomInt(10, 18) * 60 * 1000;
+          }
           onRuntimeChanged?.();
         }
       }

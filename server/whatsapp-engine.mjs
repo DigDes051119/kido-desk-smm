@@ -703,10 +703,10 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     replyCancel = false;
     let checked = 0;
     let newReplies = 0;
-    let aiRepliesSent = 0;
+    let draftsCreated = 0;
+    const aiRepliesSent = 0;
     let skippedAutoGreetings = 0;
-    let consecutiveSendFailures = 0;
-    let hasMoreUnanswered = false;
+    const hasMoreUnanswered = false;
 
     try {
       const p = await ensurePage();
@@ -812,10 +812,17 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
 
         if (!autoReply) continue;
         if (replyCancel || !store.readState().settings.whatsappAutoReply) {
-          store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем.", "warn");
+          store.addLog("[whatsapp] Подготовка ответов ИИ остановлена пользователем.", "warn");
           break;
         }
         if (!hasUnansweredHumanMessage(latestPartner)) continue;
+
+        if (
+          latestPartner.pendingDraft &&
+          latestPartner.pendingDraft.status !== "rejected"
+        ) {
+          continue;
+        }
 
         if (countAiTurnsForPartner(latestPartner) >= MAX_AI_REPLIES_PER_PARTNER) {
           const takeoverNotif = store.createNotification({
@@ -824,38 +831,10 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
             postId: null,
             priority: "high",
             title: `Диалог с ${partner.name} требует личного участия (8+ ответов ИИ)`,
-            body: "Достигнут безопасный лимит автономных ответов в одном чате.",
+            body: "Достигнут безопасный лимит ответов в одном чате.",
           });
           if (takeoverNotif) onNotify?.(takeoverNotif);
           continue;
-        }
-
-        const aiStats = countAiRepliesStats(store.getPartners());
-        if (
-          aiRepliesSent >= maxReplies ||
-          aiStats.lastHour >= MAX_AI_REPLIES_PER_HOUR ||
-          aiStats.today >= MAX_AI_REPLIES_PER_DAY
-        ) {
-          hasMoreUnanswered = true;
-          continue;
-        }
-
-        if (aiRepliesSent > 0) {
-          const pauseMs = randInt(90_000, 210_000);
-          store.addLog(
-            `[whatsapp] Антибан-пауза ${Math.round(pauseMs / 1000)} сек перед автоответом в ${partner.name}...`,
-            "info"
-          );
-          const okPause = await waitCancellable(pauseMs);
-          if (!okPause) {
-            store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем.", "warn");
-            break;
-          }
-        }
-
-        if (replyCancel || !store.readState().settings.whatsappAutoReply) {
-          store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем.", "warn");
-          break;
         }
 
         const gen = await generatePartnerReply({
@@ -873,107 +852,45 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
           continue;
         }
 
-        // Human reading & thinking pause while the chat is open
+        const nowIso = new Date().toISOString();
+        const pendingDraft = {
+          id: crypto.randomUUID(),
+          text: gen.reply,
+          suggestedStatus: gen.suggestedStatus || null,
+          status: "pending",
+          model: gen.model || "deepseek-flash",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        store.upsertPartner({ ...latestPartner, pendingDraft });
+        draftsCreated++;
         store.addLog(
-          `[whatsapp] Читаю переписку с ${partner.name} и думаю перед набором...`,
+          `[whatsapp] Готовый ответ DeepSeek для ${partner.name} ждёт твоего одобрения (ПК/Android).`,
           "info"
         );
-        const okThink = await waitCancellable(randInt(12_000, 28_000));
-        if (!okThink || replyCancel || !store.readState().settings.whatsappAutoReply) {
-          store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем.", "warn");
-          break;
-        }
-
-        const composer = p.locator('footer div[contenteditable="true"]').last();
-        if (!(await composer.isVisible().catch(() => false))) {
-          consecutiveSendFailures++;
-          store.addLog(
-            `[whatsapp] Не найдено поле ввода для автоответа в ${partner.name}.`,
-            "warn"
-          );
-          if (consecutiveSendFailures >= 2) {
-            store.addLog("[whatsapp] Стоп-кран: 2 ошибки автоответа подряд.", "warn");
-            break;
-          }
-          continue;
-        }
-
-        try {
-          if (replyCancel || !store.readState().settings.whatsappAutoReply) {
-            store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем.", "warn");
-            break;
-          }
-          await typeWhatsAppMessage(p, composer, gen.reply);
-          if (replyCancel || !store.readState().settings.whatsappAutoReply) {
-            store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем перед отправкой.", "warn");
-            break;
-          }
-          const sendBtn = p
-            .locator(
-              'footer button[aria-label="Отправить"], footer button[aria-label="Send"], footer span[data-icon="send"], footer span[data-icon="wds-ic-send-filled"]'
-            )
-            .last();
-          if (await sendBtn.isVisible().catch(() => false)) {
-            await humanMoveAndClick(p, sendBtn, 8_000);
-          } else {
-            await p.keyboard.press("Enter");
-          }
-          await humanDelay(p, 2400, 4000);
-
-          const outMsg = {
-            id: crypto.randomUUID(),
-            direction: "out",
-            text: gen.reply,
-            at: new Date().toISOString(),
-            by: "ai",
-          };
-          const nextStatus = gen.suggestedStatus || "replied";
-          store.appendPartnerMessage(partner.id, outMsg, {
-            status: nextStatus,
-            lastContactedAt: outMsg.at,
-            pendingDraft: null,
-          });
-          aiRepliesSent++;
-          consecutiveSendFailures = 0;
-
-          store.addLog(
-            `[whatsapp] Автоответ DeepSeek отправлен в ${partner.name}: «${gen.reply.slice(0, 100)}»`,
-            "info"
-          );
-          const sentNotif = store.createNotification({
-            type: "partner_reply",
-            platform: "whatsapp",
-            postId: null,
-            priority: "normal",
-            title: `ИИ ответил ${partner.name}`,
-            body: gen.reply.slice(0, 140),
-          });
-          if (sentNotif) onNotify?.(sentNotif);
-        } catch (sendErr) {
-          consecutiveSendFailures++;
-          const errMsg = sendErr instanceof Error ? sendErr.message : String(sendErr);
-          store.addLog(
-            `[whatsapp] Ошибка автоответа в ${partner.name}: ${errMsg}`,
-            "error"
-          );
-          if (consecutiveSendFailures >= 2) {
-            store.addLog("[whatsapp] Стоп-кран: 2 ошибки автоответа подряд.", "warn");
-            break;
-          }
-        }
+        const draftNotif = store.createNotification({
+          type: "partner_reply",
+          platform: "whatsapp",
+          postId: null,
+          priority: "high",
+          title: `Ответ для ${partner.name} ждёт одобрения`,
+          body: gen.reply.slice(0, 140),
+        });
+        if (draftNotif) onNotify?.(draftNotif);
+        onStateChanged?.();
       }
 
       onStateChanged?.();
       const parts = [];
       parts.push(`Проверено диалогов: ${checked}`);
       if (newReplies > 0) parts.push(`новых сообщений: ${newReplies}`);
-      if (aiRepliesSent > 0) parts.push(`автоответов DeepSeek: ${aiRepliesSent}`);
+      if (draftsCreated > 0) parts.push(`черновиков на одобрение: ${draftsCreated}`);
       if (skippedAutoGreetings > 0) parts.push(`автоприветствий пропущено: ${skippedAutoGreetings}`);
-      if (hasMoreUnanswered) parts.push("остальные в очереди с антибан-паузой");
       return {
         ok: true,
         checked,
         newReplies,
+        draftsCreated,
         aiRepliesSent,
         skippedAutoGreetings,
         hasMoreUnanswered,
@@ -986,6 +903,54 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     } finally {
       busy = false;
     }
+  }
+
+  async function processApprovedPartnerActions() {
+    if (busy || batchRunning) return { ok: false, skipped: true };
+    const partners = store.getPartners();
+
+    for (const partner of partners) {
+      if (partner.pendingDraft?.status === "rejected") {
+        store.upsertPartner({ ...partner, pendingDraft: null });
+        store.dismissNotificationsByTitle(
+          "partner_reply",
+          `Ответ для ${partner.name} ждёт одобрения`
+        );
+        store.addLog(`[whatsapp] Черновик для ${partner.name} отклонён (с телефона/ПК).`, "info");
+        onStateChanged?.();
+        continue;
+      }
+
+      if (partner.pendingDraft?.status === "approved" && partner.pendingDraft.text) {
+        const res = await sendMessage(partner.id, partner.pendingDraft.text, {
+          by: "ai",
+          nextStatus: partner.pendingDraft.suggestedStatus || "replied",
+          clearPendingDraft: true,
+        });
+        store.dismissNotificationsByTitle(
+          "partner_reply",
+          `Ответ для ${partner.name} ждёт одобрения`
+        );
+        onStateChanged?.();
+        return res;
+      }
+
+      if (partner.pendingManualSend?.text) {
+        const manualText = partner.pendingManualSend.text;
+        const res = await sendMessage(partner.id, manualText, {
+          by: "akimkhan",
+          clearPendingDraft: true,
+        });
+        const latest = store.getPartners().find((item) => item.id === partner.id);
+        if (latest) {
+          store.upsertPartner({ ...latest, pendingManualSend: null });
+        }
+        onStateChanged?.();
+        return res;
+      }
+    }
+
+    return { ok: true, processed: 0 };
   }
 
   async function reachOutToNextPartner() {
@@ -1040,6 +1005,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     stopBatch,
     stopAiReplies,
     checkIncomingReplies,
+    processApprovedPartnerActions,
     reachOutToNextPartner,
     isBrowserOpen,
     isBusy: () => busy,

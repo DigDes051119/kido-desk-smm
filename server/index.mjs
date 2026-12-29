@@ -520,6 +520,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     if (typeof b.requireReplyApproval === "boolean") {
       state.settings.requireReplyApproval = b.requireReplyApproval;
     }
+    const wasWaAuto = Boolean(state.settings.whatsappAutoReply);
     if (typeof b.whatsappAutoReply === "boolean") {
       state.settings.whatsappAutoReply = b.whatsappAutoReply;
     }
@@ -542,13 +543,10 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       state.settings.deepseekModel = b.deepseekModel.trim();
     }
     store.writeState(state);
-    supabaseSync
-      .pushRuntimeState(sanitizeSettingsForCloud(state.settings), {
-        ...state.playwrightState,
-        repliedComments: (state.repliedComments || []).slice(0, 100),
-        pendingReplies: (state.pendingReplies || []).slice(0, 100),
-      })
-      .catch(() => {});
+    if (!wasWaAuto && state.settings.whatsappAutoReply) {
+      scheduler.triggerWhatsappCheckSoon();
+    }
+    syncRuntime();
     res.json({ settings: sanitizeSettingsForClient(state.settings) });
   });
 
@@ -715,12 +713,15 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       settings: store.readState().settings,
     });
     if (!gen.ok) return res.status(400).json(gen);
+    const nowIso = new Date().toISOString();
     const pendingDraft = {
       id: crypto.randomUUID(),
       text: gen.reply,
       suggestedStatus: gen.suggestedStatus || null,
+      status: "pending",
       model: gen.model || "deepseek-flash",
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
     store.upsertPartner({ ...partner, pendingDraft });
     syncRuntime();
@@ -835,7 +836,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   const syncTimer = supabaseSync.enabled
     ? setInterval(() => {
         supabaseSync.pullState(store).catch(() => {});
-      }, 30_000)
+      }, 10_000)
     : null;
 
   const server = await new Promise((resolve) => {

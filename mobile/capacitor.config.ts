@@ -5,7 +5,6 @@ const config: CapacitorConfig = {
   appName: "Kido Desk SMM Studio",
   webDir: "../dist",
   server: {
-    url: "https://kido-desk-smm.vercel.app",
     cleartext: true,
     androidScheme: "https",
   },

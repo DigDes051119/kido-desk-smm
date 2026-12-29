@@ -61,10 +61,16 @@ export function PartnersPanel() {
     }
   }, []);
 
+  const isCloud = api.isCloudMode();
+
   useEffect(() => {
     void load();
     const timer = setInterval(() => void load(), 15_000);
-    return () => clearInterval(timer);
+    const unsub = api.subscribeRuntimeState(() => void load());
+    return () => {
+      clearInterval(timer);
+      unsub();
+    };
   }, [load]);
 
   const partners = data?.partners || [];
@@ -79,16 +85,33 @@ export function PartnersPanel() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return partners.filter((p) => {
-      if (filter !== "all" && p.status !== filter) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q) ||
-        p.phone.includes(q) ||
-        (p.websiteOrIg || "").toLowerCase().includes(q)
-      );
-    });
+    const rank = (p: PartnerStore) => {
+      if (p.pendingDraft && p.pendingDraft.status !== "rejected") return 0;
+      if (p.status === "replied") return 1;
+      if (p.status === "sent") return 2;
+      if (p.status === "new") return 3;
+      if (p.status === "agreed") return 4;
+      if (p.status === "declined") return 5;
+      return 6;
+    };
+    return partners
+      .filter((p) => {
+        if (filter !== "all" && p.status !== filter) return false;
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q) ||
+          p.phone.includes(q) ||
+          (p.websiteOrIg || "").toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const dr = rank(a) - rank(b);
+        if (dr !== 0) return dr;
+        const ta = new Date(a.lastIncomingAt || a.lastContactedAt || a.updatedAt || 0).getTime();
+        const tb = new Date(b.lastIncomingAt || b.lastContactedAt || b.updatedAt || 0).getTime();
+        return tb - ta;
+      });
   }, [partners, filter, search]);
 
   const selected: PartnerStore | null = useMemo(
@@ -222,34 +245,40 @@ export function PartnersPanel() {
               </p>
             </div>
           </div>
-          <M3Chip tone={waTone}>{waLabel}</M3Chip>
+          <M3Chip tone={isCloud ? "primary" : waTone}>
+            {isCloud ? "Синхронизация с ПК" : waLabel}
+          </M3Chip>
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-          <M3Button
-            variant="filled"
-            disabled={busy}
-            onClick={() => runAction(() => api.openWhatsApp(), "Окно WhatsApp Web открыто.")}
-          >
-            <QrCode size={15} />
-            Открыть WhatsApp (QR)
-          </M3Button>
-          <M3Button
-            variant="tonal"
-            disabled={busy}
-            onClick={() => runAction(() => api.checkWhatsAppSession())}
-          >
-            <ShieldCheck size={15} />
-            Проверить вход
-          </M3Button>
-          <M3Button
-            variant="tonal"
-            disabled={busy}
-            onClick={() => runAction(() => api.checkPartnerReplies())}
-          >
-            <MessageSquare size={15} />
-            Проверить ответы
-          </M3Button>
+          {!isCloud && (
+            <>
+              <M3Button
+                variant="filled"
+                disabled={busy}
+                onClick={() => runAction(() => api.openWhatsApp(), "Окно WhatsApp Web открыто.")}
+              >
+                <QrCode size={15} />
+                Открыть WhatsApp (QR)
+              </M3Button>
+              <M3Button
+                variant="tonal"
+                disabled={busy}
+                onClick={() => runAction(() => api.checkWhatsAppSession())}
+              >
+                <ShieldCheck size={15} />
+                Проверить вход
+              </M3Button>
+              <M3Button
+                variant="tonal"
+                disabled={busy}
+                onClick={() => runAction(() => api.checkPartnerReplies())}
+              >
+                <MessageSquare size={15} />
+                Проверить ответы
+              </M3Button>
+            </>
+          )}
           {data?.whatsappAutoReply ? (
             <M3Button
               variant="danger"
@@ -266,7 +295,7 @@ export function PartnersPanel() {
               onClick={() =>
                 runAction(
                   () => api.updateSettings({ whatsappAutoReply: true }),
-                  "ИИ-агент запущен: сам пишет новым магазинам (09:00–21:30, до 10/день) и отвечает клиентам по контексту чата."
+                  "ИИ-агент запущен: сам пишет новым магазинам (09:00–21:30, до 10/день), читает ответы и готовит черновики на одобрение."
                 )
               }
             >
@@ -278,7 +307,7 @@ export function PartnersPanel() {
 
         <p className="kido-caption" style={{ margin: 0, paddingTop: 2 }}>
           {data?.whatsappAutoReply
-            ? "ИИ-агент активен: держит контекст всего чата, сам отвечает живым магазинам (с пропуском автоответчиков) и бережно пишет новым с 09:00 до 21:30 (до 10/день)."
+            ? "ИИ-агент активен: сам пишет новым магазинам (09:00–21:30, до 10/день), читает ответы и готовит черновики — отправка только после твоего одобрения."
             : "ИИ-агент остановлен: автоматические ответы и новые диалоги на паузе."}
         </p>
       </div>
@@ -415,7 +444,11 @@ export function PartnersPanel() {
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, width: "100%" }}>
                     <strong style={{ fontSize: 14, color: "var(--ink-primary)" }}>{p.name}</strong>
                     <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
-                      {p.pendingDraft && <M3Chip tone="warning">На проверке</M3Chip>}
+                      {p.pendingDraft && p.pendingDraft.status === "approved" ? (
+                        <M3Chip tone="primary">Отправляется…</M3Chip>
+                      ) : p.pendingDraft && p.pendingDraft.status !== "rejected" ? (
+                        <M3Chip tone="warning">Ждёт одобрения</M3Chip>
+                      ) : null}
                       <M3Chip tone={st.tone}>{st.label}</M3Chip>
                     </div>
                   </div>
@@ -528,7 +561,15 @@ export function PartnersPanel() {
               </div>
 
               {/* Pending Draft Supervisor Banner */}
-              {selected.pendingDraft && (
+              {(selected.pendingDraft?.status === "approved" || selected.pendingManualSend) && (
+                <div className="m3-banner m3-banner-info" style={{ borderRadius: 16 }}>
+                  Одобрено — ПК отправляет сообщение в WhatsApp…
+                </div>
+              )}
+
+              {selected.pendingDraft &&
+                selected.pendingDraft.status !== "approved" &&
+                selected.pendingDraft.status !== "rejected" && (
                 <div
                   className="m3-banner m3-banner-warning"
                   style={{
@@ -540,7 +581,7 @@ export function PartnersPanel() {
                   }}
                 >
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: 13.5 }}>Черновик DeepSeek ждёт проверки</strong>
+                    <strong style={{ fontSize: 13.5 }}>Готовый ответ ИИ ждёт твоего одобрения</strong>
                     {selected.pendingDraft.suggestedStatus &&
                       (selected.pendingDraft.suggestedStatus === "agreed" ||
                         selected.pendingDraft.suggestedStatus === "declined") && (
@@ -563,13 +604,15 @@ export function PartnersPanel() {
                               finalText,
                               selected.pendingDraft?.suggestedStatus || undefined
                             ),
-                          `Черновик утверждён и отправлен в ${selected.name}!`
+                          isCloud
+                            ? "Одобрено! ПК отправит в WhatsApp в течение 15–20 сек."
+                            : `Ответ одобрен и отправлен в ${selected.name}!`
                         );
                         setComposerText("");
                       }}
                     >
                       <CheckCircle2 size={15} />
-                      Утвердить и отправить
+                      Одобрить и отправить
                     </M3Button>
                     <M3Button
                       variant="tonal"

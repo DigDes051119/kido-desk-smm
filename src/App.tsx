@@ -147,6 +147,7 @@ export default function App() {
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [notifications, setNotifications] = useState<StudioNotification[]>([]);
   const [pwStatus, setPwStatus] = useState<PlaywrightStatus | null>(null);
+  const [pendingPartnerDrafts, setPendingPartnerDrafts] = useState(0);
   const [loading, setLoading] = useState(true);
 
   const [selectedPost, setSelectedPost] = useState<PostCard | null>(null);
@@ -228,16 +229,24 @@ export default function App() {
   const loadAll = useCallback(async () => {
     try {
       const targetPlatform: Platform = "threads";
-      const [postsRes, analyticsRes, notifRes, pwRes] = await Promise.all([
+      const [postsRes, analyticsRes, notifRes, pwRes, partnersRes] = await Promise.all([
         api.listPosts(targetPlatform, range),
         api.getAnalytics(),
         api.getNotifications(),
         api.getPlaywrightStatus(),
+        api.getPartners().catch(() => null),
       ]);
       setPosts(postsRes.posts);
       setAnalytics(analyticsRes);
       setNotifications(notifRes.notifications);
       setPwStatus(pwRes);
+      if (partnersRes?.partners) {
+        setPendingPartnerDrafts(
+          partnersRes.partners.filter(
+            (p) => p.pendingDraft && (!p.pendingDraft.status || p.pendingDraft.status === "pending")
+          ).length
+        );
+      }
 
       for (const n of notifRes.notifications) {
         deliverDeviceNotification(n);
@@ -304,12 +313,16 @@ export default function App() {
       deliverDeviceNotification(notif);
       loadAll();
     });
+    const unsubRuntime = api.subscribeRuntimeState(() => {
+      loadAll();
+    });
 
     loadAll();
     const timer = setInterval(loadAll, 30_000);
     return () => {
       clearInterval(timer);
       unsubRealtime();
+      unsubRuntime();
       actionHandle?.remove();
     };
   }, [loadAll, deliverDeviceNotification, isDesktop]);
@@ -322,11 +335,16 @@ export default function App() {
   ).length;
   const isAdminSection = section.startsWith("admin_");
 
-  const adminNavItems: Array<{ id: NavSection; label: string; Icon: typeof BarChart3 }> = [
+  const adminNavItems: Array<{ id: NavSection; label: string; Icon: typeof BarChart3; badge?: number }> = [
     { id: "admin_analytics", label: "Аналитика", Icon: BarChart3 },
     { id: "admin_funnel", label: "Воронка", Icon: Send },
     { id: "admin_users", label: "Люди", Icon: Users },
-    { id: "partners", label: "Партнёры", Icon: Store },
+    {
+      id: "partners",
+      label: "Партнёры",
+      Icon: Store,
+      badge: pendingPartnerDrafts > 0 ? pendingPartnerDrafts : undefined,
+    },
   ];
 
   const smmNavItems: Array<{ id: NavSection; label: string; Icon: typeof AtSign; badge?: number }> = [
@@ -410,7 +428,7 @@ export default function App() {
 
           <div className="m3-nav-section-label">Проект Kido Desk</div>
 
-          {adminNavItems.map(({ id, label, Icon }) => (
+          {adminNavItems.map(({ id, label, Icon, badge }) => (
             <button
               key={id}
               type="button"
@@ -419,6 +437,7 @@ export default function App() {
             >
               <Icon size={18} strokeWidth={2} />
               <span>{label}</span>
+              {badge !== undefined && <span className="m3-nav-badge">{badge}</span>}
             </button>
           ))}
 
@@ -621,6 +640,7 @@ export default function App() {
           >
             <Store size={19} strokeWidth={section === "partners" ? 2.2 : 1.9} />
             <span className="nav-label">Партнёры</span>
+            {pendingPartnerDrafts > 0 && <span className="m3-bottom-nav-dot" aria-hidden="true" />}
           </button>
 
           {smmNavItems.map(({ id, label, Icon, badge }) => (

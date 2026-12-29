@@ -356,8 +356,70 @@ export function createSupabaseSync() {
               }
             }
           }
-          if (Array.isArray(remotePw.partners) && remotePw.partners.length > 0 && (!Array.isArray(local.partners) || local.partners.length === 0)) {
-            local.partners = remotePw.partners;
+          if (Array.isArray(remotePw.partners) && remotePw.partners.length > 0) {
+            if (!Array.isArray(local.partners) || local.partners.length === 0) {
+              local.partners = remotePw.partners;
+            } else {
+              const remById = new Map(remotePw.partners.map((p) => [p.id, p]));
+              for (let i = 0; i < local.partners.length; i++) {
+                const loc = local.partners[i];
+                const rem = remById.get(loc.id);
+                if (!rem) continue;
+
+                // Merge approved / rejected draft actions initiated from Android APK
+                const remDraft = rem.pendingDraft;
+                const locDraft = loc.pendingDraft;
+                if (
+                  remDraft &&
+                  (remDraft.status === "approved" || remDraft.status === "rejected")
+                ) {
+                  const remDraftTs = remDraft.updatedAt
+                    ? new Date(remDraft.updatedAt).getTime()
+                    : 0;
+                  const locDraftTs = locDraft?.updatedAt
+                    ? new Date(locDraft.updatedAt).getTime()
+                    : 0;
+                  const sameIdPending =
+                    locDraft &&
+                    locDraft.id === remDraft.id &&
+                    (!locDraft.status || locDraft.status === "pending");
+                  if (sameIdPending || (!locDraft && remDraftTs > 0) || remDraftTs >= locDraftTs) {
+                    local.partners[i] = {
+                      ...local.partners[i],
+                      pendingDraft: {
+                        ...locDraft,
+                        ...remDraft,
+                      },
+                    };
+                  }
+                }
+
+                // Merge queued manual message from Android APK
+                if (
+                  rem.pendingManualSend?.id &&
+                  rem.pendingManualSend?.text &&
+                  local.partners[i].pendingManualSend?.id !== rem.pendingManualSend.id
+                ) {
+                  local.partners[i] = {
+                    ...local.partners[i],
+                    pendingManualSend: rem.pendingManualSend,
+                  };
+                }
+
+                // Merge explicit status changes (agreed / declined) from Android APK
+                if (rem.status === "agreed" || rem.status === "declined") {
+                  const remTs = rem.updatedAt ? new Date(rem.updatedAt).getTime() : 0;
+                  const locTs = loc.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
+                  if (remTs > locTs && local.partners[i].status !== rem.status) {
+                    local.partners[i] = {
+                      ...local.partners[i],
+                      status: rem.status,
+                      updatedAt: rem.updatedAt,
+                    };
+                  }
+                }
+              }
+            }
           }
           let localIsNewer = false;
 

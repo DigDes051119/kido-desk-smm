@@ -262,7 +262,15 @@ export interface PartnerPendingDraft {
   id: string;
   text: string;
   suggestedStatus?: "agreed" | "declined" | null;
+  status?: "pending" | "approved" | "rejected";
   model?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PartnerManualSend {
+  id: string;
+  text: string;
   createdAt: string;
 }
 
@@ -276,6 +284,7 @@ export interface PartnerStore {
   status: PartnerStatus;
   initialPitch: string;
   pendingDraft?: PartnerPendingDraft | null;
+  pendingManualSend?: PartnerManualSend | null;
   messages: PartnerMessage[];
   notes: string;
   lastContactedAt: string | null;

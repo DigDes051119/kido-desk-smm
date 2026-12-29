@@ -27,8 +27,12 @@ export function createScheduler(
   let timer = null;
   let running = false;
   let nextReplyCheckAtMs = 0;
-  let nextWhatsappCheckAtMs = Date.now() + 2 * 60 * 1000;
+  let nextWhatsappCheckAtMs = Date.now() + 20 * 1000;
   let nextAgentOutreachAtMs = Date.now() + 3 * 60 * 1000;
+
+  function triggerWhatsappCheckSoon() {
+    nextWhatsappCheckAtMs = 0;
+  }
 
   async function tick() {
     if (running) return;
@@ -163,36 +167,37 @@ export function createScheduler(
         }
       }
 
-      // 4. Auto-check incoming WhatsApp partner replies (generates DeepSeek drafts for approval, never auto-sends)
-      if (
-        whatsappEngine &&
-        !isNightTimeBishkek(now) &&
-        now >= nextWhatsappCheckAtMs &&
-        !whatsappEngine.isBusy() &&
-        !whatsappEngine.isBatchRunning()
-      ) {
+      // 4. Process approved WhatsApp actions from Android/PC & poll replies (draft-only approval mode)
+      if (whatsappEngine && !whatsappEngine.isBusy() && !whatsappEngine.isBatchRunning()) {
         const waReady =
           whatsappEngine.isBrowserOpen() ||
           state.playwrightState?.whatsapp?.status === "logged_in";
+        if (waReady) {
+          await whatsappEngine.processApprovedPartnerActions();
+        }
+
         const hasActivePartners = (state.partners || []).some(
           (item) => item.status === "sent" || item.status === "replied"
         );
-        if (waReady && hasActivePartners) {
+        if (
+          waReady &&
+          hasActivePartners &&
+          !isNightTimeBishkek(now) &&
+          now >= nextWhatsappCheckAtMs &&
+          !whatsappEngine.isBusy() &&
+          !whatsappEngine.isBatchRunning()
+        ) {
           const siteStats = kidoAdmin
             ? await kidoAdmin
                 .getOverview()
                 .then((o) => o.analytics?.traffic || {})
                 .catch(() => ({}))
             : {};
-          const waRes = await whatsappEngine.checkIncomingReplies({
+          await whatsappEngine.checkIncomingReplies({
             autoReply: Boolean(state.settings.whatsappAutoReply),
             siteStats,
           });
-          if (waRes?.hasMoreUnanswered) {
-            nextWhatsappCheckAtMs = now + randomInt(4, 8) * 60 * 1000;
-          } else {
-            nextWhatsappCheckAtMs = now + randomInt(10, 18) * 60 * 1000;
-          }
+          nextWhatsappCheckAtMs = now + randomInt(3, 6) * 60 * 1000;
           onRuntimeChanged?.();
         }
       }
@@ -225,7 +230,7 @@ export function createScheduler(
 
   function start() {
     tick();
-    timer = setInterval(tick, 60_000);
+    timer = setInterval(tick, 15_000);
   }
 
   function stop() {
@@ -235,5 +240,5 @@ export function createScheduler(
     }
   }
 
-  return { start, stop, tick };
+  return { start, stop, tick, triggerWhatsappCheckSoon };
 }

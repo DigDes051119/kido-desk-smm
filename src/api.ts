@@ -325,6 +325,51 @@ function isCloudOnlyRuntime(): boolean {
   return port !== "4789" && port !== "5173";
 }
 
+export const isCloudMode = isCloudOnlyRuntime;
+
+async function mutateCloudPartners(
+  updater: (partners: PartnerStore[]) => PartnerStore[]
+): Promise<PartnerStore[]> {
+  const { data, error } = await sb
+    .from("smm_runtime_state")
+    .select("playwright_state")
+    .eq("id", "default")
+    .single();
+  if (error || !data) throw new Error(error?.message || "Не удалось прочитать состояние из облака");
+  const pwState = data.playwright_state || {};
+  const list = Array.isArray(pwState.partners) ? (pwState.partners as PartnerStore[]) : [];
+  const nextList = updater(list);
+  const now = new Date().toISOString();
+  const { error: updErr } = await sb
+    .from("smm_runtime_state")
+    .update({
+      playwright_state: { ...pwState, partners: nextList },
+      updated_at: now,
+    })
+    .eq("id", "default");
+  if (updErr) throw new Error(updErr.message);
+  return nextList;
+}
+
+async function mutateCloudSettings(
+  patch: Record<string, unknown>
+): Promise<PlaywrightStatus["settings"]> {
+  const { data, error } = await sb
+    .from("smm_runtime_state")
+    .select("settings")
+    .eq("id", "default")
+    .single();
+  if (error || !data) throw new Error(error?.message || "Не удалось прочитать настройки из облака");
+  const nextSettings = { ...(data.settings || {}), ...patch };
+  const now = new Date().toISOString();
+  const { error: updErr } = await sb
+    .from("smm_runtime_state")
+    .update({ settings: nextSettings, updated_at: now })
+    .eq("id", "default");
+  if (updErr) throw new Error(updErr.message);
+  return nextSettings as PlaywrightStatus["settings"];
+}
+
 async function req<T>(path: string, init?: RequestInit, timeoutMs = 3500): Promise<T> {
   const signal =
     init?.signal ??
@@ -767,11 +812,20 @@ export const api = {
     deepseekApiKey?: string;
     deepseekModel?: string;
   }) =>
-    req<{ settings: PlaywrightStatus["settings"] }>("/api/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(settings),
-    }),
+    withCloudFallback(
+      () =>
+        req<{ settings: PlaywrightStatus["settings"] }>("/api/settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(settings),
+        }),
+      async () => {
+        const safePatch: Record<string, unknown> = { ...settings };
+        delete safePatch.deepseekApiKey;
+        const next = await mutateCloudSettings(safePatch);
+        return { settings: next };
+      }
+    ),
   getServerInfo: () =>
     req<{ port: number; lanIps: string[]; primaryUrl: string; dataDir: string }>(
       "/api/server-info"
@@ -841,8 +895,20 @@ export const api = {
     }
   },
 
-  runKidoFunnel: (payload: KidoFunnelRunPayload) =>
-    req<KidoFunnelRunResponse>(
+  runKidoFunnel: async (payload: KidoFunnelRunPayload): Promise<KidoFunnelRunResponse> => {
+    if (isCloudOnlyRuntime()) {
+      const res = await fetch("https://kido-desk-smm.vercel.app/api/kido-admin/funnel/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+        throw new Error(err.error || err.message || `HTTP ${res.status}`);
+      }
+      return res.json();
+    }
+    return req<KidoFunnelRunResponse>(
       "/api/kido-admin/funnel/run",
       {
         method: "POST",
@@ -850,7 +916,8 @@ export const api = {
         body: JSON.stringify(payload),
       },
       30_000
-    ),
+    );
+  },
 
   setKidoUserPlan: async (userId: string, plan: KidoUserPlan): Promise<{ user: KidoAdminUser }> => {
     try {
@@ -945,6 +1012,22 @@ export const api = {
     };
   },
 
+  subscribeRuntimeState: (onUpdate: () => void): (() => void) => {
+    const channel = sb
+      .channel("smm-runtime-live")
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "smm_runtime_state" },
+        () => onUpdate()
+      )
+      .subscribe();
+    return () => {
+      sb.removeChannel(channel).catch(() => {});
+    };
+  },
+
+  isCloudMode,
+
   getPartners: (): Promise<PartnersStateResponse> =>
     withCloudFallback(
       () => req<PartnersStateResponse>("/api/partners", undefined, 8_000),
@@ -985,11 +1068,27 @@ export const api = {
     }),
 
   updatePartner: (id: string, payload: Partial<PartnerStore>) =>
-    req<{ partner: PartnerStore }>(`/api/partners/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }),
+    withCloudFallback(
+      () =>
+        req<{ partner: PartnerStore }>(`/api/partners/${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }),
+      async () => {
+        const now = new Date().toISOString();
+        let updated: PartnerStore | undefined;
+        await mutateCloudPartners((list) =>
+          list.map((p) => {
+            if (p.id !== id) return p;
+            updated = { ...p, ...payload, updatedAt: now };
+            return updated;
+          })
+        );
+        if (!updated) throw new Error("Магазин не найден");
+        return { partner: updated };
+      }
+    ),
 
   deletePartner: (id: string) =>
     req<{ deleted: boolean }>(`/api/partners/${encodeURIComponent(id)}`, {
@@ -1011,14 +1110,37 @@ export const api = {
     ),
 
   sendPartnerMessage: (id: string, text: string) =>
-    req<{ ok: boolean; invalidNumber?: boolean; authRequired?: boolean; message?: string }>(
-      `/api/partners/${encodeURIComponent(id)}/send`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
-      },
-      90_000
+    withCloudFallback(
+      () =>
+        req<{ ok: boolean; invalidNumber?: boolean; authRequired?: boolean; message?: string }>(
+          `/api/partners/${encodeURIComponent(id)}/send`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text }),
+          },
+          90_000
+        ),
+      async () => {
+        const now = new Date().toISOString();
+        const manualId =
+          crypto.randomUUID?.() ?? `m-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        await mutateCloudPartners((list) =>
+          list.map((p) =>
+            p.id === id
+              ? {
+                  ...p,
+                  pendingManualSend: { id: manualId, text, createdAt: now },
+                  updatedAt: now,
+                }
+              : p
+          )
+        );
+        return {
+          ok: true,
+          message: "Отправлено в очередь! ПК напечатает в WhatsApp в течение 15–20 сек.",
+        };
+      }
     ),
 
   draftPartnerReply: (id: string) =>
@@ -1029,20 +1151,78 @@ export const api = {
     ),
 
   approvePartnerDraft: (id: string, text?: string, status?: string) =>
-    req<{ ok: boolean; invalidNumber?: boolean; authRequired?: boolean; message?: string }>(
-      `/api/partners/${encodeURIComponent(id)}/approve-draft`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, status }),
-      },
-      90_000
+    withCloudFallback(
+      () =>
+        req<{ ok: boolean; invalidNumber?: boolean; authRequired?: boolean; message?: string }>(
+          `/api/partners/${encodeURIComponent(id)}/approve-draft`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text, status }),
+          },
+          90_000
+        ),
+      async () => {
+        const now = new Date().toISOString();
+        await mutateCloudPartners((list) =>
+          list.map((p) => {
+            if (p.id !== id) return p;
+            const draftText = (text && text.trim()) || p.pendingDraft?.text || "";
+            if (!draftText) throw new Error("Нет текста для отправки");
+            return {
+              ...p,
+              pendingDraft: {
+                ...(p.pendingDraft || {
+                  id:
+                    crypto.randomUUID?.() ??
+                    `d-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                  createdAt: now,
+                }),
+                text: draftText,
+                suggestedStatus:
+                  (status as "agreed" | "declined" | undefined) ??
+                  p.pendingDraft?.suggestedStatus ??
+                  null,
+                status: "approved",
+                updatedAt: now,
+              },
+              updatedAt: now,
+            };
+          })
+        );
+        return {
+          ok: true,
+          message: "Одобрено! ПК отправит в WhatsApp в течение 15–20 сек.",
+        };
+      }
     ),
 
   rejectPartnerDraft: (id: string) =>
-    req<{ ok: boolean; message?: string }>(
-      `/api/partners/${encodeURIComponent(id)}/reject-draft`,
-      { method: "POST" }
+    withCloudFallback(
+      () =>
+        req<{ ok: boolean; message?: string }>(
+          `/api/partners/${encodeURIComponent(id)}/reject-draft`,
+          { method: "POST" }
+        ),
+      async () => {
+        const now = new Date().toISOString();
+        await mutateCloudPartners((list) =>
+          list.map((p) =>
+            p.id === id && p.pendingDraft
+              ? {
+                  ...p,
+                  pendingDraft: {
+                    ...p.pendingDraft,
+                    status: "rejected",
+                    updatedAt: now,
+                  },
+                  updatedAt: now,
+                }
+              : p
+          )
+        );
+        return { ok: true, message: "Черновик отклонён." };
+      }
     ),
 
   startPartnerOutreachBatch: (limit = 5) =>
@@ -1057,7 +1237,13 @@ export const api = {
     ),
 
   stopAllAi: () =>
-    req<{ ok: boolean; message?: string }>("/api/ai/stop-all", { method: "POST" }),
+    withCloudFallback(
+      () => req<{ ok: boolean; message?: string }>("/api/ai/stop-all", { method: "POST" }),
+      async () => {
+        await mutateCloudSettings({ whatsappAutoReply: false, autoReply: false });
+        return { ok: true, message: "ИИ-агент остановлен (синхронизируется с ПК)." };
+      }
+    ),
 
   stopPartnerOutreachBatch: () =>
     req<{ ok: boolean }>("/api/partners/outreach-stop", { method: "POST" }),

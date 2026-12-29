@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  CheckCheck,
   CheckCircle2,
   MessageSquare,
-  Phone,
   Play,
   Plus,
   QrCode,
@@ -12,15 +13,18 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
-  Store,
   Trash2,
+  X,
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
 import type { PartnerStatus, PartnerStore, PartnersStateResponse } from "../types";
 import { M3Button, M3Chip } from "./M3Components";
 
-const STATUS_LABEL: Record<PartnerStatus, { label: string; tone: "primary" | "secondary" | "success" | "warning" | "error" }> = {
+const STATUS_LABEL: Record<
+  PartnerStatus,
+  { label: string; tone: "primary" | "secondary" | "success" | "warning" | "error" }
+> = {
   new: { label: "Новый", tone: "secondary" },
   sent: { label: "Отправлено", tone: "primary" },
   replied: { label: "Ответили", tone: "warning" },
@@ -29,15 +33,106 @@ const STATUS_LABEL: Record<PartnerStatus, { label: string; tone: "primary" | "se
   invalid_number: { label: "Нет WhatsApp", tone: "error" },
 };
 
+const AVATAR_PALETTES = [
+  { bg: "#dbeafe", fg: "#1d4ed8" },
+  { bg: "#dcfce7", fg: "#15803d" },
+  { bg: "#fef3c7", fg: "#b45309" },
+  { bg: "#fce7f3", fg: "#be185d" },
+  { bg: "#e0e7ff", fg: "#4338ca" },
+  { bg: "#cffafe", fg: "#0e7490" },
+  { bg: "#ffedd5", fg: "#c2410c" },
+  { bg: "#f3e8ff", fg: "#7e22ce" },
+];
+
+function getAvatarPalette(seed: string) {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_PALETTES[hash % AVATAR_PALETTES.length];
+}
+
+function getInitials(name: string): string {
+  const cleaned = String(name || "").trim();
+  if (!cleaned) return "?";
+  const parts = cleaned.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase();
+}
+
+function isSameDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+function formatChatTime(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  if (isSameDay(d, now)) {
+    return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (isSameDay(d, yesterday)) return "Вчера";
+  return d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
+}
+
+function formatBubbleTime(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatDateDivider(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  if (isSameDay(d, now)) return "Сегодня";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (isSameDay(d, yesterday)) return "Вчера";
+  return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
+}
+
+function hasPendingDraft(p: PartnerStore): boolean {
+  return Boolean(
+    p.pendingDraft &&
+      p.pendingDraft.status !== "approved" &&
+      p.pendingDraft.status !== "rejected"
+  );
+}
+
+function getLastPreview(p: PartnerStore): string {
+  const msgs = p.messages || [];
+  if (msgs.length === 0) return p.category || p.displayPhone;
+  const last = msgs[msgs.length - 1];
+  const text = String(last.text || "").replace(/\s+/g, " ").trim();
+  if (last.direction === "out") {
+    return `${last.by === "ai" ? "ИИ: " : "Вы: "}${text}`;
+  }
+  return text;
+}
+
+type FilterKey = "all" | "approval" | PartnerStatus;
+
 export function PartnersPanel() {
   const [data, setData] = useState<PartnersStateResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [drafting, setDrafting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"all" | PartnerStatus>("all");
+  const [filter, setFilter] = useState<FilterKey>("all");
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [mobileChatOpen, setMobileChatOpen] = useState(false);
   const [composerText, setComposerText] = useState("");
 
   const [showAdd, setShowAdd] = useState(false);
@@ -45,6 +140,9 @@ export function PartnersPanel() {
   const [newPhone, setNewPhone] = useState("");
   const [newCategory, setNewCategory] = useState("");
   const [newIg, setNewIg] = useState("");
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const isCloud = api.isCloudMode();
 
   const load = useCallback(async () => {
     try {
@@ -61,8 +159,6 @@ export function PartnersPanel() {
     }
   }, []);
 
-  const isCloud = api.isCloudMode();
-
   useEffect(() => {
     void load();
     const timer = setInterval(() => void load(), 15_000);
@@ -76,8 +172,18 @@ export function PartnersPanel() {
   const partners = data?.partners || [];
 
   const counts = useMemo(() => {
-    const c = { all: partners.length, new: 0, sent: 0, replied: 0, agreed: 0, declined: 0, invalid_number: 0 };
+    const c = {
+      all: partners.length,
+      approval: 0,
+      new: 0,
+      sent: 0,
+      replied: 0,
+      agreed: 0,
+      declined: 0,
+      invalid_number: 0,
+    };
     for (const p of partners) {
+      if (hasPendingDraft(p)) c.approval++;
       if (p.status in c) c[p.status]++;
     }
     return c;
@@ -86,30 +192,44 @@ export function PartnersPanel() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const rank = (p: PartnerStore) => {
-      if (p.pendingDraft && p.pendingDraft.status !== "rejected") return 0;
-      if (p.status === "replied") return 1;
-      if (p.status === "sent") return 2;
-      if (p.status === "new") return 3;
-      if (p.status === "agreed") return 4;
-      if (p.status === "declined") return 5;
-      return 6;
+      if (hasPendingDraft(p)) return 0;
+      if (p.pendingDraft?.status === "approved" || p.pendingManualSend) return 1;
+      if (p.status === "replied") return 2;
+      if (p.status === "sent") return 3;
+      if (p.status === "new") return 4;
+      if (p.status === "agreed") return 5;
+      if (p.status === "declined") return 6;
+      return 7;
     };
     return partners
       .filter((p) => {
-        if (filter !== "all" && p.status !== filter) return false;
+        if (filter === "approval") {
+          if (!hasPendingDraft(p)) return false;
+        } else if (filter !== "all" && p.status !== filter) {
+          return false;
+        }
         if (!q) return true;
-        return (
+        if (
           p.name.toLowerCase().includes(q) ||
           p.category.toLowerCase().includes(q) ||
           p.phone.includes(q) ||
           (p.websiteOrIg || "").toLowerCase().includes(q)
+        ) {
+          return true;
+        }
+        return (p.messages || []).some((m) =>
+          String(m.text || "").toLowerCase().includes(q)
         );
       })
       .sort((a, b) => {
         const dr = rank(a) - rank(b);
         if (dr !== 0) return dr;
-        const ta = new Date(a.lastIncomingAt || a.lastContactedAt || a.updatedAt || 0).getTime();
-        const tb = new Date(b.lastIncomingAt || b.lastContactedAt || b.updatedAt || 0).getTime();
+        const ta = new Date(
+          a.lastIncomingAt || a.lastContactedAt || a.updatedAt || 0
+        ).getTime();
+        const tb = new Date(
+          b.lastIncomingAt || b.lastContactedAt || b.updatedAt || 0
+        ).getTime();
         return tb - ta;
       });
   }, [partners, filter, search]);
@@ -124,14 +244,22 @@ export function PartnersPanel() {
       setComposerText("");
       return;
     }
-    if (selected.pendingDraft?.text) {
+    if (selected.pendingDraft?.text && selected.pendingDraft.status !== "rejected") {
       setComposerText(selected.pendingDraft.text);
       return;
     }
     setComposerText(selected.messages.length === 0 ? selected.initialPitch : "");
   }, [selected?.id, selected?.pendingDraft?.id]);
 
-  async function runAction(fn: () => Promise<{ message?: string } | unknown>, fallbackOk?: string) {
+  useEffect(() => {
+    if (!selected) return;
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [selected?.id, selected?.messages.length, selected?.pendingDraft?.id, mobileChatOpen]);
+
+  async function runAction(
+    fn: () => Promise<{ message?: string } | unknown>,
+    fallbackOk?: string
+  ) {
     setBusy(true);
     setMessage(null);
     try {
@@ -153,11 +281,17 @@ export function PartnersPanel() {
       const res = await api.draftPartnerReply(selected.id);
       if (res.ok && res.reply) {
         setComposerText(res.reply);
-        if (res.suggestedStatus && (res.suggestedStatus === "agreed" || res.suggestedStatus === "declined")) {
-          setMessage(`ИИ подготовил ответ (рекомендуемый статус: ${STATUS_LABEL[res.suggestedStatus].label}).`);
+        if (
+          res.suggestedStatus &&
+          (res.suggestedStatus === "agreed" || res.suggestedStatus === "declined")
+        ) {
+          setMessage(
+            `ИИ подготовил ответ (рекомендуемый статус: ${STATUS_LABEL[res.suggestedStatus].label}).`
+          );
         } else {
-          setMessage("Черновик ответа от лица Акимхана готов — проверь и нажми «Отправить».");
+          setMessage("Черновик готов — проверь и нажми «Одобрить и отправить».");
         }
+        await load();
       } else {
         setMessage(res.error || "Не удалось сгенерировать ответ");
       }
@@ -170,10 +304,27 @@ export function PartnersPanel() {
 
   async function handleSend() {
     if (!selected || !composerText.trim()) return;
-    await runAction(
-      () => api.sendPartnerMessage(selected.id, composerText.trim()),
-      `Сообщение отправлено в ${selected.name}!`
-    );
+    const textToSend = composerText.trim();
+    if (hasPendingDraft(selected)) {
+      await runAction(
+        () =>
+          api.approvePartnerDraft(
+            selected.id,
+            textToSend,
+            selected.pendingDraft?.suggestedStatus || undefined
+          ),
+        isCloud
+          ? "Одобрено! ПК отправит в WhatsApp в течение 15–20 сек."
+          : `Ответ одобрен и отправлен в ${selected.name}!`
+      );
+    } else {
+      await runAction(
+        () => api.sendPartnerMessage(selected.id, textToSend),
+        isCloud
+          ? "Отправлено в очередь! ПК напечатает в WhatsApp в течение 15–20 сек."
+          : `Сообщение отправлено в ${selected.name}!`
+      );
+    }
     setComposerText("");
   }
 
@@ -194,6 +345,7 @@ export function PartnersPanel() {
       setNewIg("");
       setShowAdd(false);
       setSelectedId(res.partner.id);
+      setMobileChatOpen(true);
       setMessage(`Магазин «${res.partner.name}» добавлен.`);
       await load();
     } catch (err) {
@@ -203,79 +355,69 @@ export function PartnersPanel() {
     }
   }
 
+  function handleSelectPartner(p: PartnerStore) {
+    setSelectedId(p.id);
+    setMobileChatOpen(true);
+  }
+
   const waStatus = data?.whatsapp?.status || "unknown";
-  const waTone = waStatus === "logged_in" ? "success" : waStatus === "needs_qr" ? "warning" : "secondary";
+  const waTone =
+    waStatus === "logged_in" ? "success" : waStatus === "needs_qr" ? "warning" : "secondary";
   const waLabel =
     waStatus === "logged_in"
-      ? "WhatsApp подключён"
+      ? "WhatsApp активен"
       : waStatus === "needs_qr"
-      ? "Нужен QR-код"
+      ? "Нужен QR"
       : "Не подключён";
 
-  return (
-    <div className="view-animate kido-stack">
-      <header className="studio-header">
-        <div>
-          <h1 className="kido-page-title">Партнёры · WhatsApp</h1>
-          <p className="studio-subtitle">
-            20 детских магазинов Бишкека · переписка от лица Акимхана через Playwright + DeepSeek
-          </p>
-        </div>
-        <button
-          type="button"
-          className="kido-refresh-btn"
-          onClick={() => void load()}
-          aria-label="Обновить"
-        >
-          <RefreshCw size={18} className={loading ? "kido-spin" : ""} />
-        </button>
-      </header>
+  const selectedPalette = selected ? getAvatarPalette(selected.id) : AVATAR_PALETTES[0];
 
-      {/* WhatsApp Control Card */}
-      <div className="kido-card">
-        <div className="kido-card-head" style={{ flexWrap: "wrap", gap: 8 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div className="kido-icon-circle">
-              <QrCode size={17} />
-            </div>
-            <div>
-              <p className="kido-card-title" style={{ margin: 0 }}>WhatsApp Web (Playwright)</p>
-              <p className="kido-caption" style={{ marginTop: 2 }}>
-                {data?.whatsapp?.message || "Откройте Chrome и отсканируйте QR-код с телефона"}
-              </p>
+  return (
+    <div className={`view-animate messenger-page ${mobileChatOpen ? "is-chat-open" : ""}`}>
+      {/* Compact Top Control Bar (hidden on mobile while a chat is open) */}
+      <div className="messenger-topbar">
+        <div className="messenger-topbar-left">
+          <div>
+            <h1 className="messenger-page-title">Чаты · Партнёры</h1>
+            <div className="messenger-kpi-strip">
+              <M3Chip tone={counts.approval > 0 ? "warning" : "secondary"}>
+                Ждут одобрения: {counts.approval}
+              </M3Chip>
+              <M3Chip tone="primary">Ответили: {counts.replied}</M3Chip>
+              <M3Chip tone="success">Согласны: {counts.agreed}</M3Chip>
+              <M3Chip tone={isCloud ? "primary" : waTone}>
+                {isCloud ? "Синхронизация с ПК" : waLabel}
+              </M3Chip>
             </div>
           </div>
-          <M3Chip tone={isCloud ? "primary" : waTone}>
-            {isCloud ? "Синхронизация с ПК" : waLabel}
-          </M3Chip>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <div className="messenger-topbar-actions">
           {!isCloud && (
             <>
               <M3Button
-                variant="filled"
+                variant="tonal"
                 disabled={busy}
                 onClick={() => runAction(() => api.openWhatsApp(), "Окно WhatsApp Web открыто.")}
               >
-                <QrCode size={15} />
-                Открыть WhatsApp (QR)
+                <QrCode size={14} />
+                QR
               </M3Button>
               <M3Button
                 variant="tonal"
                 disabled={busy}
                 onClick={() => runAction(() => api.checkWhatsAppSession())}
               >
-                <ShieldCheck size={15} />
-                Проверить вход
+                <ShieldCheck size={14} />
+                Вход
               </M3Button>
               <M3Button
                 variant="tonal"
                 disabled={busy}
                 onClick={() => runAction(() => api.checkPartnerReplies())}
               >
-                <MessageSquare size={15} />
-                Проверить ответы
+                <MessageSquare size={14} />
+                Проверить
               </M3Button>
             </>
           )}
@@ -285,8 +427,8 @@ export function PartnersPanel() {
               disabled={busy}
               onClick={() => runAction(() => api.stopAllAi(), "ИИ-агент остановлен.")}
             >
-              <Square size={14} />
-              Остановить ИИ-агента
+              <Square size={13} />
+              Остановить ИИ
             </M3Button>
           ) : (
             <M3Button
@@ -295,96 +437,51 @@ export function PartnersPanel() {
               onClick={() =>
                 runAction(
                   () => api.updateSettings({ whatsappAutoReply: true }),
-                  "ИИ-агент запущен: сам пишет новым магазинам (09:00–21:30, до 10/день), читает ответы и готовит черновики на одобрение."
+                  "ИИ-агент запущен: сам пишет новым магазинам (09:00–21:30, до 10/день) и готовит черновики на одобрение."
                 )
               }
             >
-              <Play size={14} />
-              Запустить ИИ-агента
+              <Play size={13} />
+              Запустить ИИ
             </M3Button>
           )}
-        </div>
-
-        <p className="kido-caption" style={{ margin: 0, paddingTop: 2 }}>
-          {data?.whatsappAutoReply
-            ? "ИИ-агент активен: сам пишет новым магазинам (09:00–21:30, до 10/день), читает ответы и готовит черновики — отправка только после твоего одобрения."
-            : "ИИ-агент остановлен: автоматические ответы и новые диалоги на паузе."}
-        </p>
-      </div>
-
-      {message && <div className="m3-banner m3-banner-info">{message}</div>}
-
-      {/* KPI Strip */}
-      <div className="kido-grid-4">
-        <div className="kido-card kido-kpi-card">
-          <div className="kido-icon-circle is-sm"><Store size={15} /></div>
-          <p className="kido-kpi-val">{counts.all}</p>
-          <p className="kido-kpi-label">Всего магазинов</p>
-        </div>
-        <div className="kido-card kido-kpi-card">
-          <div className="kido-icon-circle is-sm"><Send size={15} /></div>
-          <p className="kido-kpi-val">{counts.sent}</p>
-          <p className="kido-kpi-label">Отправлено</p>
-        </div>
-        <div className="kido-card kido-kpi-card">
-          <div className="kido-icon-circle is-sm"><MessageSquare size={15} /></div>
-          <p className="kido-kpi-val">{counts.replied}</p>
-          <p className="kido-kpi-label">Ответили</p>
-        </div>
-        <div className="kido-card kido-kpi-card">
-          <div className="kido-icon-circle is-sm" style={{ background: "#e7f8ee", color: "#16a34a" }}>
-            <CheckCircle2 size={15} />
-          </div>
-          <p className="kido-kpi-val">{counts.agreed}</p>
-          <p className="kido-kpi-label">Договорились</p>
-        </div>
-      </div>
-
-      {/* Filters & Add */}
-      <div className="kido-users-toolbar">
-        <div className="kido-search-pill">
-          <Search size={16} className="kido-text-muted kido-shrink-0" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Поиск по магазину, категории или номеру..."
-          />
-        </div>
-
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-          {(
-            [
-              ["all", `Все (${counts.all})`],
-              ["new", `Новые (${counts.new})`],
-              ["sent", `Отправлено (${counts.sent})`],
-              ["replied", `Ответили (${counts.replied})`],
-              ["agreed", `Согласны (${counts.agreed})`],
-              ["declined", `Отказ (${counts.declined})`],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={`filter-pill ${filter === id ? "active" : ""}`}
-              onClick={() => setFilter(id)}
-            >
-              {label}
-            </button>
-          ))}
           <button
             type="button"
-            className="filter-pill is-add"
+            className="kido-refresh-btn"
             onClick={() => setShowAdd((v) => !v)}
+            title="Добавить магазин"
+            aria-label="Добавить магазин"
           >
-            <Plus size={15} />
-            Магазин
+            {showAdd ? <X size={18} /> : <Plus size={18} />}
+          </button>
+          <button
+            type="button"
+            className="kido-refresh-btn"
+            onClick={() => void load()}
+            title="Обновить"
+            aria-label="Обновить"
+          >
+            <RefreshCw size={17} className={loading ? "kido-spin" : ""} />
           </button>
         </div>
       </div>
 
+      {message && (
+        <div className="m3-banner m3-banner-info messenger-toast">
+          <span>{message}</span>
+          <button
+            type="button"
+            className="messenger-toast-close"
+            onClick={() => setMessage(null)}
+            aria-label="Закрыть"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {showAdd && (
-        <form onSubmit={handleAddPartner} className="kido-card">
+        <form onSubmit={handleAddPartner} className="kido-card messenger-add-form">
           <h2 className="kido-card-title">Добавить детский магазин</h2>
           <div className="kido-grid-2-wide">
             <input
@@ -425,71 +522,160 @@ export function PartnersPanel() {
         </form>
       )}
 
-      {/* Split CRM List + Active Dialogue */}
-      <div className="partners-split">
-        <div className="partners-list">
-          {filtered.length === 0 ? (
-            <div className="studio-empty-state">Магазины не найдены.</div>
-          ) : (
-            filtered.map((p) => {
-              const st = STATUS_LABEL[p.status] || STATUS_LABEL.new;
-              const active = selected?.id === p.id;
-              return (
+      {/* Full Messenger Split Shell */}
+      <div className={`messenger-shell ${mobileChatOpen ? "is-chat-open" : ""}`}>
+        {/* Left Pane: Chat List */}
+        <aside className="messenger-sidebar">
+          <div className="messenger-sidebar-head">
+            <div className="kido-search-pill messenger-search">
+              <Search size={15} className="kido-text-muted kido-shrink-0" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Поиск чата или сообщения..."
+              />
+              {search && (
                 <button
-                  key={p.id}
                   type="button"
-                  onClick={() => setSelectedId(p.id)}
-                  className={`partner-list-card ${active ? "active" : ""}`}
+                  className="messenger-search-clear"
+                  onClick={() => setSearch("")}
+                  aria-label="Очистить поиск"
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, width: "100%" }}>
-                    <strong style={{ fontSize: 14, color: "var(--ink-primary)" }}>{p.name}</strong>
-                    <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
-                      {p.pendingDraft && p.pendingDraft.status === "approved" ? (
-                        <M3Chip tone="primary">Отправляется…</M3Chip>
-                      ) : p.pendingDraft && p.pendingDraft.status !== "rejected" ? (
-                        <M3Chip tone="warning">Ждёт одобрения</M3Chip>
-                      ) : null}
-                      <M3Chip tone={st.tone}>{st.label}</M3Chip>
-                    </div>
-                  </div>
-                  <span style={{ fontSize: 12, color: "var(--ink-secondary)" }}>{p.category}</span>
-                  <span style={{ fontSize: 11.5, color: "var(--ink-muted)", display: "inline-flex", alignItems: "center", gap: 5 }}>
-                    <Phone size={12} />
-                    {p.displayPhone}
-                    {p.websiteOrIg ? ` · ${p.websiteOrIg}` : ""}
-                  </span>
+                  <X size={14} />
                 </button>
-              );
-            })
-          )}
-        </div>
+              )}
+            </div>
 
-        <div className="kido-card partners-detail">
+            <div className="messenger-filter-row">
+              {(
+                [
+                  ["all", `Все ${counts.all}`],
+                  ["approval", `Одобрить ${counts.approval}`],
+                  ["replied", `Ответили ${counts.replied}`],
+                  ["sent", `В работе ${counts.sent}`],
+                  ["new", `Новые ${counts.new}`],
+                  ["agreed", `Согласны ${counts.agreed}`],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`messenger-filter-chip ${filter === id ? "active" : ""} ${
+                    id === "approval" && counts.approval > 0 ? "is-alert" : ""
+                  }`}
+                  onClick={() => setFilter(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="messenger-chat-list">
+            {filtered.length === 0 ? (
+              <div className="messenger-empty-list">Чаты не найдены</div>
+            ) : (
+              filtered.map((p) => {
+                const active = selected?.id === p.id;
+                const palette = getAvatarPalette(p.id);
+                const pending = hasPendingDraft(p);
+                const sending = p.pendingDraft?.status === "approved" || Boolean(p.pendingManualSend);
+                const lastIso =
+                  p.messages[p.messages.length - 1]?.at || p.lastIncomingAt || p.lastContactedAt;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => handleSelectPartner(p)}
+                    className={`messenger-chat-row ${active ? "active" : ""}`}
+                  >
+                    <div
+                      className="messenger-avatar"
+                      style={{ background: palette.bg, color: palette.fg }}
+                    >
+                      {getInitials(p.name)}
+                      {p.status === "agreed" && (
+                        <span className="messenger-avatar-dot is-agreed" aria-hidden="true" />
+                      )}
+                      {p.status === "replied" && !pending && (
+                        <span className="messenger-avatar-dot is-replied" aria-hidden="true" />
+                      )}
+                    </div>
+
+                    <div className="messenger-row-body">
+                      <div className="messenger-row-top">
+                        <span className="messenger-row-name">{p.name}</span>
+                        <span className="messenger-row-time">{formatChatTime(lastIso)}</span>
+                      </div>
+                      <div className="messenger-row-bottom">
+                        <span className="messenger-row-preview">{getLastPreview(p)}</span>
+                        {pending ? (
+                          <span className="messenger-badge is-warning">Одобрить</span>
+                        ) : sending ? (
+                          <span className="messenger-badge is-sending">Отпр…</span>
+                        ) : p.status === "agreed" ? (
+                          <span className="messenger-badge is-success">Согласен</span>
+                        ) : p.status === "invalid_number" ? (
+                          <span className="messenger-badge is-error">Нет WA</span>
+                        ) : null}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        {/* Right Pane: Active Chat */}
+        <section className="messenger-chat">
           {!selected ? (
-            <div className="studio-empty-state" style={{ boxShadow: "none" }}>
-              Выберите магазин из списка слева.
+            <div className="messenger-empty-chat">
+              <MessageSquare size={34} strokeWidth={1.6} />
+              <strong>Выберите чат слева</strong>
+              <span>Здесь откроется переписка с магазином и готовые ответы ИИ.</span>
             </div>
           ) : (
             <>
-              <div className="kido-card-head" style={{ flexWrap: "wrap", gap: 8 }}>
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <h2 className="kido-card-title" style={{ fontSize: 17 }}>{selected.name}</h2>
+              {/* Sticky Chat Header */}
+              <header className="messenger-chat-header">
+                <button
+                  type="button"
+                  className="messenger-back-btn"
+                  onClick={() => setMobileChatOpen(false)}
+                  aria-label="Назад к списку чатов"
+                >
+                  <ArrowLeft size={19} />
+                </button>
+
+                <div
+                  className="messenger-avatar is-sm"
+                  style={{ background: selectedPalette.bg, color: selectedPalette.fg }}
+                >
+                  {getInitials(selected.name)}
+                </div>
+
+                <div className="messenger-chat-title-wrap">
+                  <div className="messenger-chat-title-row">
+                    <h2 className="messenger-chat-name">{selected.name}</h2>
                     <M3Chip tone={STATUS_LABEL[selected.status].tone}>
                       {STATUS_LABEL[selected.status].label}
                     </M3Chip>
                   </div>
-                  <p className="kido-caption" style={{ marginTop: 3 }}>
-                    {selected.category} · {selected.displayPhone}
+                  <p className="messenger-chat-sub">
+                    {selected.displayPhone}
                     {selected.websiteOrIg ? ` · ${selected.websiteOrIg}` : ""}
+                    {selected.category ? ` · ${selected.category}` : ""}
                   </p>
                 </div>
 
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <div className="messenger-header-actions">
                   <button
                     type="button"
-                    className="kido-mod-btn is-unban"
-                    style={{ flex: "none" }}
+                    className="messenger-icon-action is-ok"
+                    title="Договорились"
+                    aria-label="Договорились"
                     onClick={() =>
                       void runAction(
                         () => api.updatePartner(selected.id, { status: "agreed" }),
@@ -497,12 +683,13 @@ export function PartnersPanel() {
                       )
                     }
                   >
-                    <CheckCircle2 size={14} />
-                    Согласен
+                    <CheckCircle2 size={17} />
                   </button>
                   <button
                     type="button"
-                    className="kido-mod-btn is-ban"
+                    className="messenger-icon-action is-warn"
+                    title="Отказ"
+                    aria-label="Отказ"
                     onClick={() =>
                       void runAction(
                         () => api.updatePartner(selected.id, { status: "declined" }),
@@ -510,106 +697,105 @@ export function PartnersPanel() {
                       )
                     }
                   >
-                    <XCircle size={14} />
-                    Отказ
+                    <XCircle size={17} />
                   </button>
-                  <button
-                    type="button"
-                    className="kido-mod-delete-btn"
-                    title="Удалить магазин"
-                    onClick={() => {
-                      if (window.confirm(`Удалить ${selected.name} из списка?`)) {
-                        void runAction(() => api.deletePartner(selected.id), "Магазин удалён.");
-                      }
-                    }}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              </div>
-
-              {selected.notes && (
-                <p className="kido-caption" style={{ background: "var(--bg-tile)", padding: "8px 12px", borderRadius: 12 }}>
-                  {selected.notes}
-                </p>
-              )}
-
-              {/* Chat Thread */}
-              <div className="partner-chat-box">
-                {selected.messages.length === 0 ? (
-                  <p className="kido-caption" style={{ textAlign: "center", padding: "18px 8px" }}>
-                    Сообщений ещё нет. Ниже готовое персональное предложение от лица Акимхана — нажми «Отправить в WhatsApp».
-                  </p>
-                ) : (
-                  selected.messages.map((m) => (
-                    <div
-                      key={m.id}
-                      className={`partner-bubble ${m.direction === "out" ? "is-out" : "is-in"}`}
+                  {!isCloud && (
+                    <button
+                      type="button"
+                      className="messenger-icon-action is-del"
+                      title="Удалить магазин"
+                      aria-label="Удалить магазин"
+                      onClick={() => {
+                        if (window.confirm(`Удалить ${selected.name} из списка?`)) {
+                          void runAction(
+                            () => api.deletePartner(selected.id),
+                            "Магазин удалён."
+                          );
+                        }
+                      }}
                     >
-                      <span className="partner-bubble-meta">
-                        {m.direction === "out"
-                          ? m.by === "ai"
-                            ? "Акимхан (ИИ DeepSeek)"
-                            : "Акимхан (мы)"
-                          : selected.name}{" "}
-                        · {new Date(m.at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
-                      </span>
-                      <div style={{ whiteSpace: "pre-wrap" }}>{m.text}</div>
-                    </div>
-                  ))
+                      <Trash2 size={16} />
+                    </button>
+                  )}
+                </div>
+              </header>
+
+              {/* Scrollable Message Feed */}
+              <div className="messenger-messages">
+                {selected.notes && (
+                  <div className="messenger-note-pill">{selected.notes}</div>
                 )}
+
+                {selected.messages.length === 0 ? (
+                  <div className="messenger-empty-chat is-inline">
+                    <MessageSquare size={28} strokeWidth={1.6} />
+                    <strong>Переписка ещё не начата</strong>
+                    <span>Ниже уже готово короткое приветствие от лица Акимхана.</span>
+                  </div>
+                ) : (
+                  selected.messages.map((m, idx) => {
+                    const prev = idx > 0 ? selected.messages[idx - 1] : null;
+                    const showDivider =
+                      !prev || !isSameDay(new Date(prev.at), new Date(m.at));
+                    const isAuto = Boolean(
+                      (m as { isAutoGreeting?: boolean }).isAutoGreeting
+                    );
+                    return (
+                      <div key={m.id} className="messenger-msg-group">
+                        {showDivider && (
+                          <div className="messenger-date-divider">
+                            <span>{formatDateDivider(m.at)}</span>
+                          </div>
+                        )}
+                        <div
+                          className={`messenger-bubble ${
+                            m.direction === "out" ? "is-out" : "is-in"
+                          }`}
+                        >
+                          <div className="messenger-bubble-text">{m.text}</div>
+                          <div className="messenger-bubble-meta">
+                            {m.direction === "out" ? (
+                              <span>{m.by === "ai" ? "ИИ" : "Вы"}</span>
+                            ) : isAuto ? (
+                              <span className="messenger-auto-tag">Автоответчик</span>
+                            ) : null}
+                            <span>{formatBubbleTime(m.at)}</span>
+                            {m.direction === "out" && <CheckCheck size={13} />}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={messagesEndRef} />
               </div>
 
-              {/* Pending Draft Supervisor Banner */}
-              {(selected.pendingDraft?.status === "approved" || selected.pendingManualSend) && (
-                <div className="m3-banner m3-banner-info" style={{ borderRadius: 16 }}>
-                  Одобрено — ПК отправляет сообщение в WhatsApp…
+              {/* Queued / Sending Indicator */}
+              {(selected.pendingDraft?.status === "approved" ||
+                selected.pendingManualSend) && (
+                <div className="messenger-sending-strip">
+                  Одобрено — ПК печатает и отправляет сообщение в WhatsApp…
                 </div>
               )}
 
-              {selected.pendingDraft &&
-                selected.pendingDraft.status !== "approved" &&
-                selected.pendingDraft.status !== "rejected" && (
-                <div
-                  className="m3-banner m3-banner-warning"
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                    borderRadius: 16,
-                    padding: "12px 14px",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: 13.5 }}>Готовый ответ ИИ ждёт твоего одобрения</strong>
+              {/* Pending AI Draft Approval Card */}
+              {hasPendingDraft(selected) && selected.pendingDraft && (
+                <div className="messenger-draft-card">
+                  <div className="messenger-draft-head">
+                    <strong>Готовый ответ ИИ — отправка после одобрения</strong>
                     {selected.pendingDraft.suggestedStatus &&
                       (selected.pendingDraft.suggestedStatus === "agreed" ||
                         selected.pendingDraft.suggestedStatus === "declined") && (
                         <M3Chip tone={STATUS_LABEL[selected.pendingDraft.suggestedStatus].tone}>
-                          Предложен статус: {STATUS_LABEL[selected.pendingDraft.suggestedStatus].label}
+                          Статус: {STATUS_LABEL[selected.pendingDraft.suggestedStatus].label}
                         </M3Chip>
                       )}
                   </div>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <div className="messenger-draft-actions">
                     <M3Button
                       variant="filled"
                       disabled={busy || !composerText.trim()}
-                      onClick={async () => {
-                        const finalText = composerText.trim() || selected.pendingDraft?.text || "";
-                        if (!finalText) return;
-                        await runAction(
-                          () =>
-                            api.approvePartnerDraft(
-                              selected.id,
-                              finalText,
-                              selected.pendingDraft?.suggestedStatus || undefined
-                            ),
-                          isCloud
-                            ? "Одобрено! ПК отправит в WhatsApp в течение 15–20 сек."
-                            : `Ответ одобрен и отправлен в ${selected.name}!`
-                        );
-                        setComposerText("");
-                      }}
+                      onClick={() => void handleSend()}
                     >
                       <CheckCircle2 size={15} />
                       Одобрить и отправить
@@ -632,37 +818,50 @@ export function PartnersPanel() {
                 </div>
               )}
 
-              {/* Composer */}
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <textarea
-                  className="m3-textarea"
-                  rows={5}
-                  value={composerText}
-                  onChange={(e) => setComposerText(e.target.value)}
-                  placeholder="Введите сообщение магазину или нажмите «Ответ от ИИ»..."
-                />
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "space-between" }}>
-                  <M3Button
-                    variant="tonal"
+              {/* Bottom Composer Bar */}
+              <div className="messenger-composer">
+                {!isCloud && (
+                  <button
+                    type="button"
+                    className="messenger-composer-ai"
                     disabled={drafting || busy}
+                    title="Сгенерировать ответ от ИИ (DeepSeek)"
+                    aria-label="Сгенерировать ответ от ИИ"
                     onClick={() => void handleDraftAi()}
                   >
-                    <Sparkles size={15} />
-                    {drafting ? "Думаю…" : "Ответ от ИИ (DeepSeek)"}
-                  </M3Button>
-                  <M3Button
-                    variant="filled"
-                    disabled={busy || !composerText.trim()}
-                    onClick={() => void handleSend()}
-                  >
-                    <Send size={15} />
-                    Отправить в WhatsApp
-                  </M3Button>
-                </div>
+                    <Sparkles size={18} className={drafting ? "kido-spin" : ""} />
+                  </button>
+                )}
+                <textarea
+                  className="messenger-composer-input"
+                  rows={2}
+                  value={composerText}
+                  onChange={(e) => setComposerText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !isCloud) {
+                      e.preventDefault();
+                      void handleSend();
+                    }
+                  }}
+                  placeholder={
+                    hasPendingDraft(selected)
+                      ? "Отредактируйте ответ ИИ перед отправкой..."
+                      : "Написать сообщение в WhatsApp..."
+                  }
+                />
+                <button
+                  type="button"
+                  className="messenger-send-btn"
+                  disabled={busy || !composerText.trim()}
+                  aria-label="Отправить"
+                  onClick={() => void handleSend()}
+                >
+                  <Send size={18} />
+                </button>
               </div>
             </>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );

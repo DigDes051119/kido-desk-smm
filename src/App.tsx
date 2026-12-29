@@ -463,24 +463,24 @@ export default function App() {
                 }}
               >
                 <Square size={12} fill="currentColor" />
-                <span>Стоп ИИ (выкл. ответы)</span>
+                <span>Остановить ИИ-агента</span>
               </button>
             ) : (
-              <div
-                style={{
-                  width: "100%",
-                  textAlign: "center",
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  color: "var(--ink-muted)",
-                  background: "var(--bg-tile)",
-                  borderRadius: 999,
-                  padding: "6px 10px",
-                  marginBottom: 8,
+              <button
+                type="button"
+                className="m3-btn m3-btn-tonal"
+                style={{ width: "100%", height: 36, fontSize: 12.5, marginBottom: 8 }}
+                onClick={async () => {
+                  try {
+                    await api.updateSettings({ whatsappAutoReply: true });
+                    await loadAll();
+                  } catch {
+                    // ignore transient errors
+                  }
                 }}
               >
-                ИИ ответы остановлены
-              </div>
+                <span>Запустить ИИ-агента</span>
+              </button>
             )}
             {isDesktop && (
               <button

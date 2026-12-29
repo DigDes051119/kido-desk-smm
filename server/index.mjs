@@ -650,6 +650,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     state.settings.whatsappAutoReply = false;
     state.settings.autoReply = false;
     store.writeState(state);
+    whatsappEngine.stopBatch();
     whatsappEngine.stopAiReplies();
     store.addLog("[ai] Глобальная остановка: все автоответы ИИ (WhatsApp + Threads) выключены.", "warn");
     syncRuntime();

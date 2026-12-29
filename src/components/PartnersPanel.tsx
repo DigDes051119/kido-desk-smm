@@ -254,81 +254,33 @@ export function PartnersPanel() {
             <M3Button
               variant="danger"
               disabled={busy}
-              onClick={() => runAction(() => api.stopAllAi(), "Все автоответы ИИ остановлены.")}
+              onClick={() => runAction(() => api.stopAllAi(), "ИИ-агент остановлен.")}
             >
               <Square size={14} />
-              Остановить ИИ
+              Остановить ИИ-агента
             </M3Button>
           ) : (
             <M3Button
-              variant="tonal"
+              variant="filled"
               disabled={busy}
               onClick={() =>
                 runAction(
                   () => api.updateSettings({ whatsappAutoReply: true }),
-                  "Автономные ответы DeepSeek включены."
+                  "ИИ-агент запущен: сам пишет новым магазинам (09:00–21:30, до 10/день) и отвечает клиентам по контексту чата."
                 )
               }
             >
               <Play size={14} />
-              Включить ИИ
-            </M3Button>
-          )}
-          {data?.batchRunning ? (
-            <M3Button
-              variant="danger"
-              onClick={() => runAction(() => api.stopPartnerOutreachBatch(), "Останавливаю рассылку...")}
-            >
-              <Square size={14} />
-              Остановить рассылку
-            </M3Button>
-          ) : (
-            <M3Button
-              variant="outlined"
-              disabled={busy || counts.new === 0}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    "Запустить безопасную рассылку (до 5 новых магазинов, пауза 2.5–5 мин, лимит 10/день, с 09:00 до 21:30 по Бишкеку)?"
-                  )
-                ) {
-                  void runAction(() => api.startPartnerOutreachBatch(5));
-                }
-              }}
-            >
-              <Play size={14} />
-              Рассылка (5 шт.)
+              Запустить ИИ-агента
             </M3Button>
           )}
         </div>
 
-        <label
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            cursor: "pointer",
-            fontSize: 13,
-            fontWeight: 500,
-            color: "var(--ink-primary)",
-            paddingTop: 2,
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={Boolean(data?.whatsappAutoReply)}
-            onChange={(e) =>
-              void runAction(
-                () => api.updateSettings({ whatsappAutoReply: e.target.checked }),
-                e.target.checked
-                  ? "Автономные ответы DeepSeek включены (с антибан-паузами и пропуском автоответчиков)."
-                  : "Автономные ответы DeepSeek выключены."
-              )
-            }
-            style={{ width: 17, height: 17, accentColor: "#007de4" }}
-          />
-          Автономно отвечать магазинам через DeepSeek (с антибан-паузами и пропуском автоответчиков)
-        </label>
+        <p className="kido-caption" style={{ margin: 0, paddingTop: 2 }}>
+          {data?.whatsappAutoReply
+            ? "ИИ-агент активен: держит контекст всего чата, сам отвечает живым магазинам (с пропуском автоответчиков) и бережно пишет новым с 09:00 до 21:30 (до 10/день)."
+            : "ИИ-агент остановлен: автоматические ответы и новые диалоги на паузе."}
+        </p>
       </div>
 
       {message && <div className="m3-banner m3-banner-info">{message}</div>}

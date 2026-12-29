@@ -28,6 +28,7 @@ export function createScheduler(
   let running = false;
   let nextReplyCheckAtMs = 0;
   let nextWhatsappCheckAtMs = Date.now() + 2 * 60 * 1000;
+  let nextAgentOutreachAtMs = Date.now() + 3 * 60 * 1000;
 
   async function tick() {
     if (running) return;
@@ -192,6 +193,26 @@ export function createScheduler(
           } else {
             nextWhatsappCheckAtMs = now + randomInt(10, 18) * 60 * 1000;
           }
+          onRuntimeChanged?.();
+        }
+      }
+
+      // 5. Autonomous AI Agent outreach to new stores (09:00–21:30 Bishkek, max 10/day, 8–15 min spacing)
+      if (
+        whatsappEngine &&
+        state.settings.whatsappAutoReply &&
+        !isNightTimeBishkek(now) &&
+        now >= nextAgentOutreachAtMs &&
+        !whatsappEngine.isBusy() &&
+        !whatsappEngine.isBatchRunning()
+      ) {
+        const waReady =
+          whatsappEngine.isBrowserOpen() ||
+          state.playwrightState?.whatsapp?.status === "logged_in";
+        const hasNewPartners = (state.partners || []).some((item) => item.status === "new");
+        if (waReady && hasNewPartners) {
+          await whatsappEngine.reachOutToNextPartner();
+          nextAgentOutreachAtMs = now + randomInt(8, 15) * 60 * 1000;
           onRuntimeChanged?.();
         }
       }

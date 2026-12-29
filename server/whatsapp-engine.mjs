@@ -15,6 +15,10 @@ const MIN_CHAT_REPLY_COOLDOWN_MS = 3 * 60 * 1000;
 const AUTO_GREETING_RE =
   /спасибо[\s,]*что\s+написали|мы\s+скоро\s+ответим|ответим\s+в\s+ближайшее\s+время|сейчас\s+не\s+в\s+сети|вне\s+рабоч|благодарим\s+за\s+обращение|чем\s+я\s+могу\s+вам\s+помочь|чем\s+могу\s+помочь|кандай\s+жардам\s+бере\s+алам|автоматическ\w*\s+сообщени|оставьте\s+ваше\s+сообщение|вас\s+приветствует|для\s+оформления\s+заказа|консультанты\s+ответят|менеджер\w*\s+ответят|наш\s+график|режим\s+работы|добро\s+пожаловать\s+в|при\s+первой\s+же\s+возможности/i;
 
+function normalizeForDedupe(str) {
+  return String(str || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
 export function isBusinessAutoGreeting(text) {
   return AUTO_GREETING_RE.test(String(text || ""));
 }
@@ -520,7 +524,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     return { ok: true };
   }
 
-  async function scrapeIncomingMessages(p) {
+  async function scrapeChatMessages(p) {
     return p.evaluate(() => {
       function extractTextWithEmoji(root) {
         let out = "";
@@ -580,7 +584,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
       );
       let usedLegacyFallback = false;
       if (rows.length === 0) {
-        rows = Array.from(document.querySelectorAll("#main .message-in"));
+        rows = Array.from(document.querySelectorAll("#main .message-in, #main .message-out"));
         usedLegacyFallback = true;
       }
 
@@ -592,20 +596,27 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         }
       }
 
-      const recent = rows.slice(-10);
+      const recent = rows.slice(-30);
       const out = [];
       for (const el of recent) {
-        if (!usedLegacyFallback) {
-          if (hasOutgoingMarker(el)) continue;
-          if (!hasIncomingMarker(el)) {
-            const sender = extractSender(el);
-            if (sender && mySenderNames.has(sender)) continue;
+        let direction = null;
+        if (usedLegacyFallback) {
+          direction = el.classList?.contains("message-out") ? "out" : "in";
+        } else if (hasOutgoingMarker(el)) {
+          direction = "out";
+        } else if (hasIncomingMarker(el)) {
+          direction = "in";
+        } else {
+          const sender = extractSender(el);
+          if (sender && mySenderNames.has(sender)) {
+            direction = "out";
+          } else {
             const boxEl = el.querySelector('[data-testid="msg-container"]') || el;
             const rect = boxEl.getBoundingClientRect();
             if (!mainRect || rect.width <= 0) continue;
             const leftDist = rect.left - mainRect.left;
             const rightDist = mainRect.right - rect.right;
-            if (!(leftDist < rightDist)) continue;
+            direction = leftDist < rightDist ? "in" : "out";
           }
         }
 
@@ -626,7 +637,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
           .replace(/[ \t]+/g, " ")
           .replace(/\n{3,}/g, "\n\n")
           .trim();
-        if (clean) out.push(clean.slice(0, 600));
+        if (clean) out.push({ direction, text: clean.slice(0, 600) });
       }
       return out;
     });
@@ -735,55 +746,67 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         }
         await humanDelay(p, 1500, 2500);
 
-        const incoming = await scrapeIncomingMessages(p);
-        const existingTexts = new Set(
-          (partner.messages || [])
-            .filter((m) => m.direction === "in")
-            .map((m) => String(m.text || "").trim())
+        const scraped = await scrapeChatMessages(p);
+        const existingKeys = new Set(
+          (partner.messages || []).map((m) => `${m.direction}::${normalizeForDedupe(m.text)}`)
         );
 
-        const freshIncoming = incoming.filter((txt) => !existingTexts.has(txt));
+        const freshMessages = scraped.filter(
+          (m) => !existingKeys.has(`${m.direction}::${normalizeForDedupe(m.text)}`)
+        );
+        const freshIncoming = freshMessages
+          .filter((m) => m.direction === "in")
+          .map((m) => m.text);
+        const allNewAreAutoGreeting =
+          freshIncoming.length > 0 &&
+          freshMessages.every((m) => m.direction === "in" && isBusinessAutoGreeting(m.text));
         let latestPartner = partner;
 
-        if (freshIncoming.length > 0) {
-          const allAutoGreeting = freshIncoming.every((txt) => isBusinessAutoGreeting(txt));
-          for (const txt of freshIncoming) {
-            const isAuto = isBusinessAutoGreeting(txt);
+        if (freshMessages.length > 0) {
+          for (const item of freshMessages) {
+            const isIn = item.direction === "in";
+            const isAuto = isIn && isBusinessAutoGreeting(item.text);
             const msgObj = {
               id: crypto.randomUUID(),
-              direction: "in",
-              text: txt,
+              direction: item.direction,
+              text: item.text,
               at: new Date().toISOString(),
-              by: "partner",
+              by: isIn ? "partner" : "akimkhan",
               ...(isAuto ? { isAutoGreeting: true } : {}),
             };
-            const nextStatus = allAutoGreeting && latestPartner.status === "sent" ? "sent" : "replied";
-            latestPartner =
-              store.appendPartnerMessage(partner.id, msgObj, {
-                status: nextStatus,
-                lastIncomingAt: msgObj.at,
-                ...(allAutoGreeting ? { pendingDraft: null } : {}),
-              }) || latestPartner;
-            newReplies++;
+            const extra = {};
+            if (isIn) {
+              extra.lastIncomingAt = msgObj.at;
+              extra.status =
+                allNewAreAutoGreeting && latestPartner.status === "sent" ? "sent" : "replied";
+              if (allNewAreAutoGreeting) extra.pendingDraft = null;
+              newReplies++;
+            } else {
+              extra.lastContactedAt = msgObj.at;
+              extra.pendingDraft = null;
+            }
+            latestPartner = store.appendPartnerMessage(partner.id, msgObj, extra) || latestPartner;
           }
 
-          const lastText = freshIncoming[freshIncoming.length - 1];
-          if (allAutoGreeting) {
-            skippedAutoGreetings++;
-            store.addLog(
-              `[whatsapp] Автоприветствие WhatsApp Business у ${partner.name} — пропускаем автоответ, ждём живого менеджера.`,
-              "info"
-            );
-          } else {
-            const notif = store.createNotification({
-              type: "partner_reply",
-              platform: "whatsapp",
-              postId: null,
-              priority: "high",
-              title: `Ответ от ${partner.name}`,
-              body: `«${lastText.slice(0, 140)}»`,
-            });
-            if (notif) onNotify?.(notif);
+          if (freshIncoming.length > 0) {
+            const lastText = freshIncoming[freshIncoming.length - 1];
+            if (allNewAreAutoGreeting) {
+              skippedAutoGreetings++;
+              store.addLog(
+                `[whatsapp] Автоприветствие WhatsApp Business у ${partner.name} — пропускаем автоответ, ждём живого менеджера.`,
+                "info"
+              );
+            } else {
+              const notif = store.createNotification({
+                type: "partner_reply",
+                platform: "whatsapp",
+                postId: null,
+                priority: "high",
+                title: `Ответ от ${partner.name}`,
+                body: `«${lastText.slice(0, 140)}»`,
+              });
+              if (notif) onNotify?.(notif);
+            }
           }
         }
 
@@ -965,6 +988,35 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     }
   }
 
+  async function reachOutToNextPartner() {
+    if (busy || batchRunning) return { ok: false, skipped: true, reason: "busy" };
+    if (!store.readState().settings.whatsappAutoReply) {
+      return { ok: false, skipped: true, reason: "disabled" };
+    }
+    const timeCtx = getBishkekTimeContext();
+    if (!timeCtx.isColdOutreachAllowed) {
+      return { ok: false, skipped: true, reason: "night" };
+    }
+    const allPartners = store.getPartners();
+    const sentToday = countColdOutreachToday(allPartners);
+    if (sentToday >= MAX_COLD_PER_DAY) {
+      return { ok: false, skipped: true, reason: "daily_limit" };
+    }
+    const target = allPartners.find((item) => item.status === "new");
+    if (!target) {
+      return { ok: false, skipped: true, reason: "no_new_partners" };
+    }
+    const textToSend =
+      Array.isArray(target.messages) && target.messages.length === 0
+        ? buildPartnerPitch(target)
+        : target.initialPitch;
+    store.addLog(
+      `[whatsapp] ИИ-агент начинает диалог с ${target.name} (${sentToday + 1}/${MAX_COLD_PER_DAY} за сегодня)...`,
+      "info"
+    );
+    return sendMessage(target.id, textToSend, { by: "ai" });
+  }
+
   async function close() {
     batchCancel = true;
     if (page && !page.isClosed()) {
@@ -988,6 +1040,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     stopBatch,
     stopAiReplies,
     checkIncomingReplies,
+    reachOutToNextPartner,
     isBrowserOpen,
     isBusy: () => busy,
     isBatchRunning: () => batchRunning,

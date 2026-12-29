@@ -80,7 +80,9 @@ declare global {
             listenerFunc: (event: {
               notification?: { extra?: { type?: string } };
             }) => void
-          ) => Promise<{ remove: () => void }>;
+          ) =>
+            | { remove: () => void | Promise<void> }
+            | Promise<{ remove: () => void | Promise<void> }>;
         };
       };
     };
@@ -164,19 +166,23 @@ export default function App() {
 
       const localNotifs = window.Capacitor?.Plugins?.LocalNotifications;
       if (localNotifs) {
-        localNotifs
-          .schedule({
-            notifications: [
-              {
-                id: notifNumericId(n.id),
-                title: n.title,
-                body: n.body,
-                channelId: "kido-approvals",
-                extra: { type: n.type, notifId: n.id },
-              },
-            ],
-          })
-          .catch(() => {});
+        try {
+          Promise.resolve(
+            localNotifs.schedule?.({
+              notifications: [
+                {
+                  id: notifNumericId(n.id),
+                  title: n.title,
+                  body: n.body,
+                  channelId: "kido-approvals",
+                  extra: { type: n.type, notifId: n.id },
+                },
+              ],
+            })
+          ).catch(() => {});
+        } catch {
+          // Ignore native plugin errors on Android
+        }
         return;
       }
 
@@ -260,47 +266,55 @@ export default function App() {
 
   useEffect(() => {
     const localNotifs = window.Capacitor?.Plugins?.LocalNotifications;
-    let actionHandle: { remove: () => void } | null = null;
+    let actionHandle: { remove: () => void | Promise<void> } | null = null;
 
     if (localNotifs) {
-      localNotifs
-        .createChannel({
-          id: "kido-approvals",
-          name: "Одобрения ИИ и напоминания",
-          description: "Уведомления о новых ответах ИИ, публикациях и 2FA",
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-        })
-        .catch(() => {});
+      try {
+        Promise.resolve(
+          localNotifs.createChannel?.({
+            id: "kido-approvals",
+            name: "Одобрения ИИ и напоминания",
+            description: "Уведомления о новых ответах ИИ, публикациях и 2FA",
+            importance: 5,
+            visibility: 1,
+            vibration: true,
+          })
+        ).catch(() => {});
 
-      localNotifs
-        .checkPermissions()
-        .then((perm) => {
-          if (perm.display !== "granted") {
-            return localNotifs.requestPermissions();
-          }
-          return perm;
-        })
-        .catch(() => {});
+        Promise.resolve(localNotifs.checkPermissions?.())
+          .then((perm) => {
+            if (perm && perm.display !== "granted") {
+              return localNotifs.requestPermissions?.();
+            }
+            return perm;
+          })
+          .catch(() => {});
 
-      localNotifs
-        .addListener("localNotificationActionPerformed", (ev) => {
-          const t = ev?.notification?.extra?.type;
-          if (t === "reply_approval") {
-            setSection("comments");
-          } else if (t === "partner_reply") {
-            setSection("partners");
-          } else if (t === "auth_required") {
-            setSection("playwright");
-          } else {
-            setNotifOpen(true);
+        const maybeHandle = localNotifs.addListener?.(
+          "localNotificationActionPerformed",
+          (ev) => {
+            const t = ev?.notification?.extra?.type;
+            if (t === "reply_approval") {
+              setSection("comments");
+            } else if (t === "partner_reply") {
+              setSection("partners");
+            } else if (t === "auth_required") {
+              setSection("playwright");
+            } else {
+              setNotifOpen(true);
+            }
           }
-        })
-        .then((handle) => {
-          actionHandle = handle;
-        })
-        .catch(() => {});
+        );
+        Promise.resolve(maybeHandle)
+          .then((handle) => {
+            if (handle && typeof handle.remove === "function") {
+              actionHandle = handle;
+            }
+          })
+          .catch(() => {});
+      } catch {
+        // Ignore Capacitor plugin init errors so UI never crashes
+      }
     } else if (
       !isDesktop &&
       typeof Notification !== "undefined" &&
@@ -323,7 +337,11 @@ export default function App() {
       clearInterval(timer);
       unsubRealtime();
       unsubRuntime();
-      actionHandle?.remove();
+      try {
+        Promise.resolve(actionHandle?.remove?.()).catch(() => {});
+      } catch {
+        // Ignore listener cleanup errors
+      }
     };
   }, [loadAll, deliverDeviceNotification, isDesktop]);
 

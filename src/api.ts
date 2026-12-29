@@ -995,8 +995,9 @@ export const api = {
   },
 
   subscribeNotifications: (onInsert: (notif: StudioNotification) => void): (() => void) => {
+    const name = `smm-notifications-live-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const channel = sb
-      .channel("smm-notifications-live")
+      .channel(name)
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "smm_notifications" },
@@ -1013,8 +1014,9 @@ export const api = {
   },
 
   subscribeRuntimeState: (onUpdate: () => void): (() => void) => {
+    const name = `smm-runtime-live-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const channel = sb
-      .channel("smm-runtime-live")
+      .channel(name)
       .on(
         "postgres_changes",
         { event: "UPDATE", schema: "public", table: "smm_runtime_state" },

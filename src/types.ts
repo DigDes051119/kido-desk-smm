@@ -34,6 +34,7 @@ export interface PostCard {
   title: string;
   hook: string;
   caption: string;
+  threadReply?: string;
   designBrief: string;
   audience: Audience;
   rubric: string;

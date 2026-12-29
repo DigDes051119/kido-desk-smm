@@ -59,6 +59,7 @@ export function PostDetailSheet({
   const [title, setTitle] = useState(post?.title || "");
   const [hook, setHook] = useState(post?.hook || "");
   const [caption, setCaption] = useState(post?.caption || "");
+  const [threadReply, setThreadReply] = useState(post?.threadReply || "");
   const [designBrief, setDesignBrief] = useState(post?.designBrief || "");
   const [audience, setAudience] = useState<Audience>(post?.audience || "parents");
   const [rubric, setRubric] = useState(post?.rubric || "Боли Бишкека");
@@ -101,6 +102,7 @@ export function PostDetailSheet({
           title,
           hook,
           caption,
+          threadReply,
           designBrief,
           audience,
           rubric,
@@ -117,6 +119,7 @@ export function PostDetailSheet({
           title,
           hook,
           caption,
+          threadReply,
           designBrief,
           audience,
           rubric,
@@ -531,6 +534,19 @@ export function PostDetailSheet({
                     onChange={(e) => setCaption(e.target.value)}
                   />
                 </div>
+
+                {platform === "threads" && (
+                  <div className="m3-field">
+                    <label>Дополнить ветку (2-й пост со ссылкой на сайт)</label>
+                    <textarea
+                      className="m3-textarea"
+                      rows={3}
+                      value={threadReply}
+                      onChange={(e) => setThreadReply(e.target.value)}
+                      placeholder="Этот текст Playwright автоматически добавит через кнопку «Дополните ветку» под основным постом."
+                    />
+                  </div>
+                )}
 
                 <div className="m3-field">
                   <label>ТЗ для дизайна / Сценарий Reels</label>

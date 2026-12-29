@@ -510,6 +510,61 @@ export function createPlaywrightEngine(
           await humanDelay(page, 2800, 4600);
         }
 
+        const threadReplyText = String(post.threadReply || "").trim();
+        if (threadReplyText) {
+          await humanDelay(page, 900, 1700);
+          const addToThreadCandidates = [
+            page.locator('[role="dialog"] div[role="button"]:has-text("Дополните ветку")').first(),
+            page.locator('[role="dialog"] div[role="button"]:has-text("Добавить в ветку")').first(),
+            page.locator('[role="dialog"] div[role="button"]:has-text("Add to thread")').first(),
+            page.locator('[role="dialog"] button:has-text("Дополните ветку")').first(),
+            page.locator('[role="dialog"] button:has-text("Добавить в ветку")').first(),
+            page.locator('[role="dialog"] button:has-text("Add to thread")').first(),
+            page.locator('[role="dialog"] span:has-text("Дополните ветку")').first(),
+            page.locator('[role="dialog"] span:has-text("Добавить в ветку")').first(),
+            page.locator('[role="dialog"] span:has-text("Add to thread")').first(),
+            page.locator('div[role="button"]:has-text("Дополните ветку")').first(),
+            page.locator('div[role="button"]:has-text("Добавить в ветку")').first(),
+            page.locator('div[role="button"]:has-text("Add to thread")').first(),
+            page.locator('span:has-text("Дополните ветку")').first(),
+            page.locator('span:has-text("Add to thread")').first(),
+          ];
+          let addedReplySlot = false;
+          for (const loc of addToThreadCandidates) {
+            if (await loc.isVisible().catch(() => false)) {
+              await loc.click({ timeout: 6000 }).catch(() => {});
+              addedReplySlot = true;
+              break;
+            }
+          }
+
+          if (addedReplySlot) {
+            const editorsLoc = page.locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]');
+            const waitDeadline = Date.now() + 5000;
+            let editorCount = 0;
+            while (Date.now() < waitDeadline) {
+              editorCount = await editorsLoc.count().catch(() => 0);
+              if (editorCount >= 2) break;
+              await page.waitForTimeout(250);
+            }
+            if (editorCount >= 2) {
+              await humanType(page, editorsLoc.last(), threadReplyText);
+              await humanDelay(page, 1000, 1800);
+              store.addLog("[threads] Добавлено дополнение ветки (2-й пост).", "info");
+            } else {
+              store.addLog(
+                "[threads] Поле «Дополните ветку» не открылось — публикуем основной пост.",
+                "warn"
+              );
+            }
+          } else {
+            store.addLog(
+              "[threads] Кнопка «Дополните ветку» не найдена — публикуем основной пост.",
+              "warn"
+            );
+          }
+        }
+
         const postBtn = page
           .locator('[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), [role="dialog"] button:has-text("Опубликовать"), [role="dialog"] button:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post")')
           .last();

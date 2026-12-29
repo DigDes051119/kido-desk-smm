@@ -141,6 +141,9 @@ export function CalendarBoard({
           <span className="editorial-card-tag">{FORMAT_META[post.format]}</span>
           <span className="editorial-card-tag">{AUDIENCE_META[post.audience]}</span>
           <span className="editorial-card-tag">{st.label}</span>
+          {post.platform === "threads" && post.threadReply?.trim() && (
+            <span className="editorial-card-tag">+ ветка</span>
+          )}
           {showReminder && (
             <span className={`editorial-card-tag ${isUrgent ? "is-urgent" : ""}`}>
               За {post.reminderDaysBefore} дн.

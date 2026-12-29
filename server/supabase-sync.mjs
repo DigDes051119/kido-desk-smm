@@ -34,6 +34,17 @@ function loadDotEnv() {
 }
 
 function postToRow(post) {
+  const baseMetrics = post.metrics || {
+    views: 0,
+    likes: 0,
+    comments: 0,
+    saves: 0,
+    clicks: 0,
+    follows: 0,
+    updatedAt: null,
+  };
+  const { _threadReply: _omit, ...cleanMetrics } = baseMetrics;
+  const threadReply = String(post.threadReply || "").trim();
   return {
     id: post.id,
     platform: post.platform,
@@ -50,21 +61,23 @@ function postToRow(post) {
     media: Array.isArray(post.media) ? post.media : [],
     published_url: post.publishedUrl ?? null,
     published_at: post.publishedAt ?? null,
-    metrics: post.metrics || {
-      views: 0,
-      likes: 0,
-      comments: 0,
-      saves: 0,
-      clicks: 0,
-      follows: 0,
-      updatedAt: null,
-    },
+    metrics: threadReply ? { ...cleanMetrics, _threadReply: threadReply } : cleanMetrics,
     created_at: post.createdAt || new Date().toISOString(),
     updated_at: post.updatedAt || new Date().toISOString(),
   };
 }
 
 function rowToPost(row) {
+  const rawMetrics = row.metrics || {
+    views: 0,
+    likes: 0,
+    comments: 0,
+    saves: 0,
+    clicks: 0,
+    follows: 0,
+    updatedAt: null,
+  };
+  const { _threadReply, ...cleanMetrics } = rawMetrics;
   return {
     id: row.id,
     platform: row.platform,
@@ -72,6 +85,7 @@ function rowToPost(row) {
     title: row.title,
     hook: row.hook || "",
     caption: row.caption || "",
+    threadReply: String(row.thread_reply ?? _threadReply ?? ""),
     designBrief: row.design_brief || "",
     audience: row.audience || "parents",
     rubric: row.rubric || "Боли Бишкека",
@@ -81,15 +95,7 @@ function rowToPost(row) {
     media: Array.isArray(row.media) ? row.media : [],
     publishedUrl: row.published_url ?? null,
     publishedAt: row.published_at ?? null,
-    metrics: row.metrics || {
-      views: 0,
-      likes: 0,
-      comments: 0,
-      saves: 0,
-      clicks: 0,
-      follows: 0,
-      updatedAt: null,
-    },
+    metrics: cleanMetrics,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

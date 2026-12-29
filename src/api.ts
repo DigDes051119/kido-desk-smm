@@ -189,6 +189,16 @@ export function resolveMediaUrl(url: string): string {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function rowToPost(row: Record<string, any>): PostCard {
+  const rawMetrics = row.metrics || {
+    views: 0,
+    likes: 0,
+    comments: 0,
+    saves: 0,
+    clicks: 0,
+    follows: 0,
+    updatedAt: null,
+  };
+  const { _threadReply, ...cleanMetrics } = rawMetrics;
   return {
     id: String(row.id),
     platform: row.platform === "threads" ? "threads" : "instagram",
@@ -196,6 +206,7 @@ function rowToPost(row: Record<string, any>): PostCard {
     title: String(row.title ?? ""),
     hook: String(row.hook ?? ""),
     caption: String(row.caption ?? ""),
+    threadReply: String(row.thread_reply ?? _threadReply ?? ""),
     designBrief: String(row.design_brief ?? ""),
     audience: row.audience || "parents",
     rubric: String(row.rubric ?? "Боли Бишкека"),
@@ -205,15 +216,7 @@ function rowToPost(row: Record<string, any>): PostCard {
     media: Array.isArray(row.media) ? row.media : [],
     publishedUrl: row.published_url ?? null,
     publishedAt: row.published_at ?? null,
-    metrics: row.metrics || {
-      views: 0,
-      likes: 0,
-      comments: 0,
-      saves: 0,
-      clicks: 0,
-      follows: 0,
-      updatedAt: null,
-    },
+    metrics: cleanMetrics,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -447,6 +450,26 @@ export const api = {
           hook: (payload.hook || "").trim(),
           caption: (payload.caption || "").trim(),
           design_brief: (payload.designBrief || "").trim(),
+          metrics: (payload.threadReply || "").trim()
+            ? {
+                views: 0,
+                likes: 0,
+                comments: 0,
+                saves: 0,
+                clicks: 0,
+                follows: 0,
+                updatedAt: null,
+                _threadReply: (payload.threadReply || "").trim(),
+              }
+            : {
+                views: 0,
+                likes: 0,
+                comments: 0,
+                saves: 0,
+                clicks: 0,
+                follows: 0,
+                updatedAt: null,
+              },
           audience: payload.audience || "parents",
           rubric: (payload.rubric || "Боли Бишкека").trim(),
           scheduled_at: payload.scheduledAt || new Date(Date.now() + 2 * 86400000).toISOString(),
@@ -471,9 +494,27 @@ export const api = {
           body: JSON.stringify(payload),
         }),
       async () => {
+        const updatePayload = postToRow(payload);
+        if (payload.threadReply !== undefined || payload.metrics !== undefined) {
+          const { data: existing } = await sb
+            .from("smm_posts")
+            .select("metrics")
+            .eq("id", id)
+            .maybeSingle();
+          const prevMetrics = (existing?.metrics || {}) as Record<string, unknown>;
+          const { _threadReply: prevReply, ...prevClean } = prevMetrics;
+          const nextReply =
+            payload.threadReply !== undefined
+              ? payload.threadReply.trim()
+              : String(prevReply || "").trim();
+          const nextClean = payload.metrics !== undefined ? payload.metrics : prevClean;
+          updatePayload.metrics = nextReply
+            ? { ...nextClean, _threadReply: nextReply }
+            : nextClean;
+        }
         const { data, error } = await sb
           .from("smm_posts")
-          .update(postToRow(payload))
+          .update(updatePayload)
           .eq("id", id)
           .select("*")
           .single();
@@ -589,7 +630,13 @@ export const api = {
           body: JSON.stringify(metrics),
         }),
       async () => {
-        const nextMetrics: PostMetrics = {
+        const { data: existing } = await sb
+          .from("smm_posts")
+          .select("metrics")
+          .eq("id", id)
+          .maybeSingle();
+        const prevReply = String(existing?.metrics?._threadReply || "").trim();
+        const nextMetrics: PostMetrics & { _threadReply?: string } = {
           views: Number(metrics.views ?? 0),
           likes: Number(metrics.likes ?? 0),
           comments: Number(metrics.comments ?? 0),
@@ -597,6 +644,7 @@ export const api = {
           clicks: Number(metrics.clicks ?? 0),
           follows: Number(metrics.follows ?? 0),
           updatedAt: new Date().toISOString(),
+          ...(prevReply ? { _threadReply: prevReply } : {}),
         };
         const { data, error } = await sb
           .from("smm_posts")

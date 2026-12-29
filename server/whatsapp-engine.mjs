@@ -1,23 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import {
-  makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  Browsers,
-  jidNormalizedUser,
-} from "@whiskeysockets/baileys";
+import pkg from "whatsapp-web.js";
 import QRCode from "qrcode";
-import pino from "pino";
 import { generatePartnerReply } from "./deepseek-client.mjs";
 import { buildPartnerPitch, getBishkekTimeContext } from "./seed-partners.mjs";
 
-const MAX_COLD_PER_DAY = 10;
+const { Client, LocalAuth } = pkg;
+
+const MAX_COLD_PER_DAY = 8;
 const MAX_AI_REPLIES_PER_PARTNER = 8;
 const DRAFT_BURST_DEBOUNCE_MS = 8_000;
-const FALLBACK_WA_VERSION = [2, 3000, 1023223821];
 
 const AUTO_GREETING_RE =
   /спасибо[\s,]*что\s+написали|мы\s+скоро\s+ответим|ответим\s+в\s+ближайшее\s+время|сейчас\s+не\s+в\s+сети|вне\s+рабоч|благодарим\s+за\s+обращение|чем\s+я\s+могу\s+вам\s+помочь|чем\s+могу\s+помочь|кандай\s+жардам\s+бере\s+алам|автоматическ\w*\s+сообщени|оставьте\s+ваше\s+сообщение|вас\s+приветствует|для\s+оформления\s+заказа|консультанты\s+ответят|менеджер\w*\s+ответят|наш\s+график|режим\s+работы|добро\s+пожаловать\s+в|при\s+первой\s+же\s+возможности/i;
@@ -39,11 +32,6 @@ function jidToDigits(jid) {
   return digitsOnly(raw);
 }
 
-function formatPhoneFromJid(jid) {
-  const d = jidToDigits(jid);
-  return d ? `+${d}` : null;
-}
-
 function isIgnorableJid(jid) {
   if (!jid) return true;
   const lower = String(jid).toLowerCase();
@@ -53,6 +41,31 @@ function isIgnorableJid(jid) {
     lower.endsWith("@broadcast") ||
     lower.endsWith("@newsletter")
   );
+}
+
+function findChromePath() {
+  const candidates = [
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    path.join(process.env.LOCALAPPDATA || "", "Google\\Chrome\\Application\\chrome.exe"),
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return undefined;
+}
+
+function cleanStaleLocks(sessionDir) {
+  for (const name of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
+    const file = path.join(sessionDir, name);
+    try {
+      if (fs.existsSync(file)) fs.rmSync(file, { force: true });
+    } catch {
+      // Lock is active or cannot be removed — safe to ignore
+    }
+  }
 }
 
 function bishkekDateKey(tsMs) {
@@ -104,56 +117,12 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function unwrapMessage(message) {
-  let current = message;
-  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
-    if (current.ephemeralMessage?.message) {
-      current = current.ephemeralMessage.message;
-      continue;
-    }
-    if (current.viewOnceMessage?.message) {
-      current = current.viewOnceMessage.message;
-      continue;
-    }
-    if (current.viewOnceMessageV2?.message) {
-      current = current.viewOnceMessageV2.message;
-      continue;
-    }
-    if (current.viewOnceMessageV2Extension?.message) {
-      current = current.viewOnceMessageV2Extension.message;
-      continue;
-    }
-    if (current.documentWithCaptionMessage?.message) {
-      current = current.documentWithCaptionMessage.message;
-      continue;
-    }
-    if (current.editedMessage?.message?.protocolMessage?.editedMessage) {
-      current = current.editedMessage.message.protocolMessage.editedMessage;
-      continue;
-    }
-    if (current.editedMessage?.message) {
-      current = current.editedMessage.message;
-      continue;
-    }
-    break;
+function extractMsgText(msg) {
+  if (!msg || typeof msg !== "object") return "";
+  if (msg.type === "revoked" || msg.type === "protocol" || msg.type === "e2e_notification" || msg.type === "notification_template" || msg.type === "gp2") {
+    return "";
   }
-  return current;
-}
-
-function extractMessageText(rawMessage) {
-  const m = unwrapMessage(rawMessage);
-  if (!m || typeof m !== "object") return "";
-  const raw =
-    m.conversation ||
-    m.extendedTextMessage?.text ||
-    m.imageMessage?.caption ||
-    m.videoMessage?.caption ||
-    m.documentMessage?.caption ||
-    m.buttonsResponseMessage?.selectedDisplayText ||
-    m.listResponseMessage?.title ||
-    m.templateButtonReplyMessage?.selectedDisplayText ||
-    "";
-  const clean = String(raw)
+  const clean = String(msg.body || "")
     .replace(/\u200e|\u200f/g, "")
     .replace(/[ \t]+/g, " ")
     .replace(/\n{3,}/g, "\n\n")
@@ -161,22 +130,12 @@ function extractMessageText(rawMessage) {
   return clean.slice(0, 1200);
 }
 
-function extractTimestampIso(rawMsg) {
-  const ts = rawMsg?.messageTimestamp;
-  let num = 0;
-  if (typeof ts === "number") {
-    num = ts;
-  } else if (typeof ts === "bigint") {
-    num = Number(ts);
-  } else if (typeof ts === "string") {
-    num = Number(ts);
-  } else if (ts && typeof ts === "object" && typeof ts.low === "number") {
-    num = typeof ts.toNumber === "function" ? ts.toNumber() : ts.low + (ts.high || 0) * 2 ** 32;
-  }
-  if (!Number.isFinite(num) || num <= 0) {
+function extractTimestampIso(msg) {
+  const ts = Number(msg?.timestamp);
+  if (!Number.isFinite(ts) || ts <= 0) {
     return new Date().toISOString();
   }
-  const ms = num > 1e12 ? num : num * 1000;
+  const ms = ts > 1e12 ? ts : ts * 1000;
   const d = new Date(ms);
   return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
 }
@@ -192,26 +151,25 @@ function rememberBounded(set, value, maxSize = 500) {
 }
 
 export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteStats } = {}) {
-  const authDir = path.join(store.dataDir, "whatsapp-auth");
-  const lidMapPath = path.join(authDir, "lid-map.json");
-  const logger = pino({ level: "silent" });
+  const authDataPath = path.join(store.dataDir, "wwebjs-auth");
+  const sessionDir = path.join(authDataPath, "session-kido-desk");
+  const lidMapPath = path.join(authDataPath, "lid-map.json");
 
-  let sock = null;
+  let client = null;
   let connectionStatus = "disconnected"; // disconnected | connecting | needs_qr | logged_in
   let qrDataUrl = null;
   let connectedPhone = null;
   let connectedName = null;
   let lastCheckedAt = null;
-  let lastMessage = "Нажмите «Подключить WhatsApp (QR)» и отсканируйте QR-код";
+  let lastMessage = "Нажмите «Открыть WhatsApp (Chrome)» и отсканируйте QR-код";
 
-  let reconnectTimer = null;
-  let reconnectAttempt = 0;
   let manualDisconnect = false;
-  let connectingPromise = null;
+  let initializingPromise = null;
   let stateSyncTimer = null;
-  let historyDraftTimer = null;
+  let initialSyncTimer = null;
 
   let sendBusy = false;
+  let syncBusy = false;
   let batchRunning = false;
   let batchCancel = false;
   let replyCancel = false;
@@ -220,7 +178,6 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
   const sentWaIds = new Set();
   const processedActionIds = new Set();
   const verifiedJidByPhone = new Map();
-  const lastIncomingKeyByPartner = new Map();
   const pendingDraftTimers = new Map();
 
   function loadLidMap() {
@@ -233,41 +190,17 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
         }
       }
     } catch {
-      // Ignore corrupt lid map cache
+      // Ignore corrupt cache
     }
   }
 
   function saveLidMap() {
     try {
-      fs.mkdirSync(authDir, { recursive: true });
-      const obj = Object.fromEntries(lidMap.entries());
-      fs.writeFileSync(lidMapPath, JSON.stringify(obj, null, 2), "utf8");
+      fs.mkdirSync(authDataPath, { recursive: true });
+      fs.writeFileSync(lidMapPath, JSON.stringify(Object.fromEntries(lidMap.entries()), null, 2), "utf8");
     } catch {
       // Non-fatal
     }
-  }
-
-  function recordContactMapping(contact) {
-    if (!contact || typeof contact !== "object") return false;
-    let changed = false;
-    const candidates = [contact.id, contact.lid, contact.phoneNumber, contact.jid].filter(Boolean);
-    let lidDigits = "";
-    let phoneDigits = "";
-    for (const c of candidates) {
-      const s = String(c);
-      if (s.endsWith("@lid")) {
-        const d = jidToDigits(s);
-        if (d) lidDigits = d;
-      } else if (s.endsWith("@s.whatsapp.net") || s.endsWith("@c.us")) {
-        const d = jidToDigits(s);
-        if (d && d.length >= 9) phoneDigits = d;
-      }
-    }
-    if (lidDigits && phoneDigits && lidMap.get(lidDigits) !== phoneDigits) {
-      lidMap.set(lidDigits, phoneDigits);
-      changed = true;
-    }
-    return changed;
   }
 
   function scheduleStateSync() {
@@ -302,57 +235,19 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
   }
 
   function isReady() {
-    return connectionStatus === "logged_in" && Boolean(sock);
+    return connectionStatus === "logged_in" && Boolean(client);
   }
 
-  async function resolvePhoneDigitsFromKey(key) {
-    const out = new Set();
-    if (!key || typeof key !== "object") return out;
-
-    const candidates = [
-      key.remoteJid,
-      key.remoteJidAlt,
-      key.participant,
-      key.participantAlt,
-      key.senderPn,
-    ].filter(Boolean);
-
-    for (const raw of candidates) {
-      const jid = String(raw);
-      if (isIgnorableJid(jid)) continue;
-      if (jid.endsWith("@s.whatsapp.net") || jid.endsWith("@c.us")) {
-        const d = jidToDigits(jid);
-        if (d.length >= 9) out.add(d);
-      } else if (jid.endsWith("@lid")) {
-        const lidD = jidToDigits(jid);
-        const mapped = lidMap.get(lidD);
-        if (mapped && mapped.length >= 9) {
-          out.add(mapped);
-        } else if (sock?.signalRepository?.lidMapping?.getPNForLID) {
-          try {
-            const pnJid = await sock.signalRepository.lidMapping.getPNForLID(jid);
-            if (pnJid) {
-              const pnDigits = jidToDigits(pnJid);
-              if (pnDigits.length >= 9) {
-                lidMap.set(lidD, pnDigits);
-                saveLidMap();
-                out.add(pnDigits);
-              }
-            }
-          } catch {
-            // Ignore lookup miss
-          }
-        }
-      }
+  function clearDraftTimer(partnerId) {
+    const existing = pendingDraftTimers.get(partnerId);
+    if (existing) {
+      clearTimeout(existing);
+      pendingDraftTimers.delete(partnerId);
     }
-
-    return out;
   }
 
-  async function findPartnerByKey(key, partners) {
-    const phoneSet = await resolvePhoneDigitsFromKey(key);
-    if (phoneSet.size === 0) return null;
-
+  function findPartnerByDigits(phoneSet, partners) {
+    if (!phoneSet || phoneSet.size === 0) return null;
     for (const partner of partners || []) {
       const pDigits = digitsOnly(partner?.phone || "");
       if (pDigits.length < 9) continue;
@@ -366,12 +261,58 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     return null;
   }
 
-  function clearDraftTimer(partnerId) {
-    const existing = pendingDraftTimers.get(partnerId);
-    if (existing) {
-      clearTimeout(existing);
-      pendingDraftTimers.delete(partnerId);
+  async function resolvePhoneDigitsForJid(jid, contactHint = null) {
+    const out = new Set();
+    if (!jid || isIgnorableJid(jid)) return out;
+    const s = String(jid);
+
+    if (s.endsWith("@c.us") || s.endsWith("@s.whatsapp.net")) {
+      const d = jidToDigits(s);
+      if (d.length >= 9) out.add(d);
+      return out;
     }
+
+    if (s.endsWith("@lid")) {
+      const lidD = jidToDigits(s);
+      const cached = lidMap.get(lidD);
+      if (cached && cached.length >= 9) {
+        out.add(cached);
+        return out;
+      }
+
+      if (client && typeof client.getContactLidAndPhone === "function") {
+        try {
+          const rows = await client.getContactLidAndPhone([s]);
+          if (Array.isArray(rows) && rows[0]?.pn) {
+            const pnDigits = jidToDigits(rows[0].pn);
+            if (pnDigits.length >= 9) {
+              lidMap.set(lidD, pnDigits);
+              saveLidMap();
+              out.add(pnDigits);
+              return out;
+            }
+          }
+        } catch {
+          // Fallback to contact hint below
+        }
+      }
+
+      if (contactHint) {
+        try {
+          const contact = await contactHint();
+          const num = digitsOnly(contact?.number || "");
+          if (num.length >= 9) {
+            lidMap.set(lidD, num);
+            saveLidMap();
+            out.add(num);
+          }
+        } catch {
+          // Ignore contact lookup failure
+        }
+      }
+    }
+
+    return out;
   }
 
   function savePartnerMessagesSorted(partnerId, nextMessages, extraPatch = {}) {
@@ -394,21 +335,30 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     return state.partners[idx];
   }
 
-  async function ingestMessage(rawMsg, { isHistory = false } = {}) {
-    if (!rawMsg?.key || !rawMsg?.message) return null;
-    if (isIgnorableJid(rawMsg.key.remoteJid)) return null;
+  async function ingestWwebMessage(msg, { isHistory = false, resolvedPartner = null } = {}) {
+    if (!msg || typeof msg !== "object") return null;
 
-    const waId = rawMsg.key.id || "";
+    const waId = msg?.id?._serialized || msg?.id?.id || "";
     if (waId && sentWaIds.has(waId)) return null;
 
-    const text = extractMessageText(rawMsg.message);
+    const peerJid = msg.fromMe ? msg.to : msg.from;
+    if (isIgnorableJid(peerJid)) return null;
+
+    const text = extractMsgText(msg);
     if (!text) return null;
 
-    const partner = await findPartnerByKey(rawMsg.key, store.getPartners());
+    let partner = resolvedPartner;
+    if (!partner) {
+      const phoneSet = await resolvePhoneDigitsForJid(
+        peerJid,
+        !msg.fromMe && typeof msg.getContact === "function" ? () => msg.getContact() : null
+      );
+      partner = findPartnerByDigits(phoneSet, store.getPartners());
+    }
     if (!partner) return null;
 
-    const direction = rawMsg.key.fromMe ? "out" : "in";
-    const at = extractTimestampIso(rawMsg);
+    const direction = msg.fromMe ? "out" : "in";
+    const at = extractTimestampIso(msg);
     const msgMs = new Date(at).getTime();
     const normText = normalizeForDedupe(text);
     const existingMsgs = Array.isArray(partner.messages) ? partner.messages : [];
@@ -418,7 +368,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
       return null;
     }
 
-    // 2. Deduplicate against pre-Baileys messages stored without waId
+    // 2. Deduplicate against pre-wwebjs messages stored without waId
     const isDuplicateText = existingMsgs.some((m) => {
       if (m.direction !== direction) return false;
       if (normalizeForDedupe(m.text) !== normText) return false;
@@ -443,28 +393,19 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     const extraPatch = {};
     if (direction === "in") {
       const prevInMs = partner.lastIncomingAt ? new Date(partner.lastIncomingAt).getTime() : 0;
-      if (msgMs >= prevInMs) {
-        extraPatch.lastIncomingAt = at;
-      }
+      if (msgMs >= prevInMs) extraPatch.lastIncomingAt = at;
       if (!isAuto && ["new", "sent"].includes(partner.status)) {
         extraPatch.status = "replied";
       }
       if (isAuto && !isHistory && partner.status === "sent") {
         extraPatch.pendingDraft = null;
       }
-      if (!isHistory && rawMsg.key) {
-        lastIncomingKeyByPartner.set(partner.id, rawMsg.key);
-      }
     } else {
       const prevOutMs = partner.lastContactedAt ? new Date(partner.lastContactedAt).getTime() : 0;
-      if (msgMs >= prevOutMs) {
-        extraPatch.lastContactedAt = at;
-      }
-      if (partner.status === "new") {
-        extraPatch.status = "sent";
-      }
+      if (msgMs >= prevOutMs) extraPatch.lastContactedAt = at;
+      if (partner.status === "new") extraPatch.status = "sent";
       if (!isHistory) {
-        // User replied manually from their phone — cancel stale draft
+        // Akimkhan replied manually from phone/Chrome — clear stale AI draft
         extraPatch.pendingDraft = null;
         clearDraftTimer(partner.id);
       }
@@ -480,7 +421,9 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
   }
 
   async function generateDraftForPartner(partnerId, { siteStats } = {}) {
-    if (replyCancel || !store.readState().settings.whatsappAutoReply) return { ok: false, skipped: true };
+    if (replyCancel || !store.readState().settings.whatsappAutoReply) {
+      return { ok: false, skipped: true };
+    }
     const latest = store.getPartners().find((p) => p.id === partnerId);
     if (!latest) return { ok: false, skipped: true };
     if (!hasUnansweredHumanMessage(latest)) return { ok: false, skipped: true };
@@ -521,7 +464,6 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
       return { ok: false, error: gen.error || "empty" };
     }
 
-    // Re-check in case user replied manually while DeepSeek was generating
     const freshest = store.getPartners().find((p) => p.id === partnerId);
     if (!freshest || !hasUnansweredHumanMessage(freshest)) {
       return { ok: false, skipped: true };
@@ -566,236 +508,288 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     pendingDraftTimers.set(partnerId, timer);
   }
 
-  function teardownSocket() {
-    if (!sock) return;
+  async function syncPartnerHistories({ runDrafts = false, siteStats = {} } = {}) {
+    if (!isReady() || syncBusy) {
+      return {
+        matchedChats: 0,
+        newReplies: 0,
+        draftsCreated: 0,
+      };
+    }
+
+    syncBusy = true;
+    let matchedChats = 0;
+    let addedMessages = 0;
+    let draftsCreated = 0;
+
     try {
-      sock.ev.removeAllListeners();
-      sock.end(undefined);
-    } catch {
-      // Ignore cleanup errors
-    }
-    sock = null;
-  }
+      const partners = store.getPartners();
+      const chats = await client.getChats();
+      const matchedPartnerIds = new Set();
 
-  async function startSocketInternal() {
-    manualDisconnect = false;
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-    teardownSocket();
+      for (const chat of chats || []) {
+        if (!chat || chat.isGroup) continue;
+        const chatJid = chat.id?._serialized || "";
+        if (isIgnorableJid(chatJid)) continue;
 
-    fs.mkdirSync(authDir, { recursive: true });
-    loadLidMap();
+        const phoneSet = await resolvePhoneDigitsForJid(
+          chatJid,
+          typeof chat.getContact === "function" ? () => chat.getContact() : null
+        );
+        const partner = findPartnerByDigits(phoneSet, partners);
+        if (!partner) continue;
 
-    setStatus("connecting", "Подключение к WhatsApp WebSocket...");
+        matchedChats++;
+        matchedPartnerIds.add(partner.id);
+        verifiedJidByPhone.set(digitsOnly(partner.phone), chatJid);
 
-    const { state, saveCreds } = await useMultiFileAuthState(authDir);
-    const { version } = await fetchLatestBaileysVersion().catch(() => ({
-      version: FALLBACK_WA_VERSION,
-    }));
-
-    const activeSock = makeWASocket({
-      version,
-      auth: state,
-      logger,
-      browser: Browsers.windows("Chrome"),
-      markOnlineOnConnect: false,
-      syncFullHistory: false,
-      generateHighQualityLinkPreview: false,
-      connectTimeoutMs: 30_000,
-      defaultQueryTimeoutMs: 30_000,
-    });
-    sock = activeSock;
-
-    activeSock.ev.on("creds.update", () => {
-      saveCreds().catch(() => {});
-    });
-
-    activeSock.ev.on("contacts.upsert", (contacts) => {
-      let changed = false;
-      for (const c of contacts || []) {
-        if (recordContactMapping(c)) changed = true;
-      }
-      if (changed) saveLidMap();
-    });
-
-    activeSock.ev.on("contacts.update", (updates) => {
-      let changed = false;
-      for (const c of updates || []) {
-        if (recordContactMapping(c)) changed = true;
-      }
-      if (changed) saveLidMap();
-    });
-
-    activeSock.ev.on("messaging-history.set", async ({ contacts = [], messages = [] }) => {
-      let mapChanged = false;
-      for (const c of contacts) {
-        if (recordContactMapping(c)) mapChanged = true;
-      }
-      if (mapChanged) saveLidMap();
-
-      const sorted = [...messages].sort((a, b) => {
-        const ta = new Date(extractTimestampIso(a)).getTime();
-        const tb = new Date(extractTimestampIso(b)).getTime();
-        return ta - tb;
-      });
-
-      let added = 0;
-      for (const m of sorted) {
-        const res = await ingestMessage(m, { isHistory: true }).catch(() => null);
-        if (res) added++;
+        try {
+          const history = await chat.fetchMessages({ limit: 25 });
+          for (const m of history || []) {
+            const res = await ingestWwebMessage(m, {
+              isHistory: true,
+              resolvedPartner: store.getPartners().find((p) => p.id === partner.id) || partner,
+            }).catch(() => null);
+            if (res) addedMessages++;
+          }
+        } catch {
+          // Skip transient chat fetch error
+        }
       }
 
-      if (added > 0) {
-        store.addLog(`[whatsapp] Синхронизирована история чатов: +${added} сообщений.`, "info");
+      if (addedMessages > 0) {
+        store.addLog(
+          `[whatsapp] Синхронизировано чатов из Chrome: ${matchedChats}, новых сообщений: +${addedMessages}.`,
+          "info"
+        );
         scheduleStateSync();
       }
 
-      if (historyDraftTimer) clearTimeout(historyDraftTimer);
-      historyDraftTimer = setTimeout(() => {
-        historyDraftTimer = null;
-        if (store.readState().settings.whatsappAutoReply) {
-          checkIncomingReplies({ autoReply: true }).catch(() => {});
+      if (runDrafts) {
+        replyCancel = false;
+        const freshPartners = store.getPartners();
+        for (const p of freshPartners) {
+          if (replyCancel) break;
+          if (!["sent", "replied"].includes(p.status)) continue;
+          if (!hasUnansweredHumanMessage(p)) continue;
+          if (p.pendingDraft && p.pendingDraft.status !== "rejected") continue;
+          const gen = await generateDraftForPartner(p.id, { siteStats });
+          if (gen.ok) draftsCreated++;
         }
-      }, 3_000);
+      }
+
+      return { matchedChats, newReplies: addedMessages, draftsCreated };
+    } catch (err) {
+      store.addLog(
+        `[whatsapp] Ошибка синхронизации чатов Chrome: ${err instanceof Error ? err.message : String(err)}`,
+        "warn"
+      );
+      return { matchedChats, newReplies: addedMessages, draftsCreated };
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  async function teardownClient() {
+    if (!client) return;
+    const active = client;
+    client = null;
+    try {
+      active.removeAllListeners();
+      await active.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
+  async function startClientInternal() {
+    manualDisconnect = false;
+    if (initialSyncTimer) {
+      clearTimeout(initialSyncTimer);
+      initialSyncTimer = null;
+    }
+    await teardownClient();
+
+    fs.mkdirSync(authDataPath, { recursive: true });
+    loadLidMap();
+    cleanStaleLocks(sessionDir);
+
+    const executablePath = findChromePath();
+    if (!executablePath) {
+      const msg = "Не найден Google Chrome. Установите Chrome для работы WhatsApp Web.";
+      setStatus("disconnected", msg);
+      throw new Error(msg);
+    }
+
+    setStatus("connecting", "Запускается Google Chrome с официальным WhatsApp Web...");
+
+    const activeClient = new Client({
+      authStrategy: new LocalAuth({
+        clientId: "kido-desk",
+        dataPath: authDataPath,
+      }),
+      puppeteer: {
+        headless: false,
+        executablePath,
+        defaultViewport: null,
+        args: [
+          "--disable-blink-features=AutomationControlled",
+          "--no-sandbox",
+          "--disable-setuid-sandbox",
+        ],
+      },
+    });
+    client = activeClient;
+
+    activeClient.on("qr", async (qr) => {
+      if (client !== activeClient) return;
+      try {
+        qrDataUrl = await QRCode.toDataURL(qr, { width: 260, margin: 2 });
+      } catch {
+        qrDataUrl = null;
+      }
+      setStatus(
+        "needs_qr",
+        "Отсканируйте QR-код в открывшемся окне Chrome или прямо здесь (WhatsApp → Связанные устройства)."
+      );
     });
 
-    activeSock.ev.on("messages.upsert", async ({ messages = [], type }) => {
-      const isLive = type === "notify";
-      for (const m of messages) {
-        const res = await ingestMessage(m, { isHistory: !isLive }).catch(() => null);
-        if (!res || !isLive) continue;
+    activeClient.on("authenticated", () => {
+      if (client !== activeClient) return;
+      qrDataUrl = null;
+      setStatus("connecting", "Вход выполнен, загружаются чаты WhatsApp Web...");
+    });
 
-        if (res.direction === "in") {
-          if (res.isAuto) {
-            store.addLog(
-              `[whatsapp] Автоприветствие WhatsApp Business у ${res.partner.name} — ждём живого менеджера.`,
-              "info"
-            );
-          } else {
-            const notif = store.createNotification({
-              type: "partner_reply",
-              platform: "whatsapp",
-              postId: null,
-              priority: "high",
-              title: `Ответ от ${res.partner.name}`,
-              body: `«${res.msgObj.text.slice(0, 140)}»`,
-            });
-            if (notif) onNotify?.(notif);
+    activeClient.on("auth_failure", (errMsg) => {
+      if (client !== activeClient) return;
+      qrDataUrl = null;
+      setStatus(
+        "needs_qr",
+        `Ошибка входа WhatsApp (${String(errMsg || "auth_failure")}). Отсканируйте QR-код заново.`
+      );
+      store.addLog(`[whatsapp] Ошибка авторизации Chrome: ${String(errMsg || "")}`, "error");
+      const notif = store.createNotification({
+        type: "auth_required",
+        platform: "whatsapp",
+        postId: null,
+        priority: "high",
+        title: "WhatsApp Chrome требует повторный вход",
+        body: "Откройте раздел «Партнёры» на ПК и отсканируйте QR-код.",
+      });
+      if (notif) onNotify?.(notif);
+    });
 
-            if (store.readState().settings.whatsappAutoReply) {
-              replyCancel = false;
-              scheduleDraftGeneration(res.partner.id);
-            }
+    activeClient.on("ready", () => {
+      if (client !== activeClient) return;
+      qrDataUrl = null;
+      const user = activeClient.info?.wid?.user || "";
+      connectedPhone = user ? `+${user}` : null;
+      connectedName = activeClient.info?.pushname || null;
+      setStatus(
+        "logged_in",
+        connectedPhone
+          ? `WhatsApp Chrome (${connectedPhone}) · real-time`
+          : "WhatsApp Chrome · real-time"
+      );
+      store.addLog(
+        `[whatsapp] Подключено через настоящий Chrome (WhatsApp Web, ${connectedPhone || "OK"}).`,
+        "info"
+      );
+
+      if (initialSyncTimer) clearTimeout(initialSyncTimer);
+      initialSyncTimer = setTimeout(() => {
+        initialSyncTimer = null;
+        syncPartnerHistories({
+          runDrafts: Boolean(store.readState().settings.whatsappAutoReply),
+        }).catch(() => {});
+      }, 2_000);
+    });
+
+    activeClient.on("message_create", async (msg) => {
+      if (client !== activeClient) return;
+      const res = await ingestWwebMessage(msg, { isHistory: false }).catch(() => null);
+      if (!res) return;
+
+      if (res.direction === "in") {
+        if (res.isAuto) {
+          store.addLog(
+            `[whatsapp] Автоприветствие WhatsApp Business у ${res.partner.name} — ждём живого менеджера.`,
+            "info"
+          );
+        } else {
+          const notif = store.createNotification({
+            type: "partner_reply",
+            platform: "whatsapp",
+            postId: null,
+            priority: "high",
+            title: `Ответ от ${res.partner.name}`,
+            body: `«${res.msgObj.text.slice(0, 140)}»`,
+          });
+          if (notif) onNotify?.(notif);
+
+          if (store.readState().settings.whatsappAutoReply) {
+            replyCancel = false;
+            scheduleDraftGeneration(res.partner.id);
           }
         }
       }
     });
 
-    activeSock.ev.on("connection.update", async (update) => {
-      if (sock !== activeSock) return;
-      const { connection, lastDisconnect, qr } = update;
+    activeClient.on("disconnected", (reason) => {
+      if (client !== activeClient) return;
+      client = null;
+      qrDataUrl = null;
+      connectedPhone = null;
+      connectedName = null;
+      verifiedJidByPhone.clear();
 
-      if (qr) {
-        try {
-          qrDataUrl = await QRCode.toDataURL(qr, { width: 260, margin: 2 });
-        } catch {
-          qrDataUrl = null;
-        }
+      if (manualDisconnect) {
+        setStatus("disconnected", "WhatsApp Chrome отключён вручную.");
+        return;
+      }
+
+      const reasonStr = String(reason || "").toUpperCase();
+      if (reasonStr.includes("LOGOUT") || reasonStr.includes("UNPAIRED")) {
+        fs.rmSync(sessionDir, { recursive: true, force: true });
         setStatus(
           "needs_qr",
-          "Отсканируйте QR-код в WhatsApp на телефоне (Связанные устройства → Привязать устройство)."
+          "Сессия WhatsApp завершена на телефоне. Нажмите «Открыть WhatsApp (Chrome)»."
         );
+        const notif = store.createNotification({
+          type: "auth_required",
+          platform: "whatsapp",
+          postId: null,
+          priority: "high",
+          title: "WhatsApp отключён — нужен QR-код",
+          body: "Откройте раздел «Партнёры» на ПК и отсканируйте QR-код заново.",
+        });
+        if (notif) onNotify?.(notif);
+        return;
       }
 
-      if (connection === "open") {
-        reconnectAttempt = 0;
-        qrDataUrl = null;
-        const userJid = activeSock.user?.id ? jidNormalizedUser(activeSock.user.id) : "";
-        connectedPhone = formatPhoneFromJid(userJid);
-        connectedName = activeSock.user?.name || null;
-        const label = connectedPhone
-          ? `WhatsApp в сети (${connectedPhone}) · real-time`
-          : "WhatsApp в сети · real-time";
-        setStatus("logged_in", label);
-        store.addLog(
-          `[whatsapp] Подключено напрямую через Baileys WebSocket (${connectedPhone || "OK"}).`,
-          "info"
-        );
-      }
+      setStatus(
+        "disconnected",
+        "Окно WhatsApp Chrome закрыто или соединение прервано. Нажмите «Открыть WhatsApp (Chrome)»."
+      );
+    });
 
-      if (connection === "close") {
-        const statusCode = lastDisconnect?.error?.output?.statusCode;
-        const isLoggedOut =
-          statusCode === DisconnectReason.loggedOut || statusCode === 401;
-        const isRestartRequired =
-          statusCode === DisconnectReason.restartRequired || statusCode === 515;
-
-        sock = null;
-        qrDataUrl = null;
-
-        if (manualDisconnect) {
-          setStatus("disconnected", "WhatsApp отключён вручную.");
-          return;
-        }
-
-        if (isLoggedOut) {
-          fs.rmSync(authDir, { recursive: true, force: true });
-          lidMap.clear();
-          verifiedJidByPhone.clear();
-          connectedPhone = null;
-          connectedName = null;
-          setStatus(
-            "needs_qr",
-            "Сессия WhatsApp завершена на телефоне. Нажмите «Подключить WhatsApp (QR)»."
-          );
-          store.addLog(
-            "[whatsapp] Сессия разлогинена на телефоне (401) — требуется повторный QR.",
-            "warn"
-          );
-          const notif = store.createNotification({
-            type: "auth_required",
-            platform: "whatsapp",
-            postId: null,
-            priority: "high",
-            title: "WhatsApp отключён — нужен QR-код",
-            body: "Откройте раздел «Партнёры» на ПК и отсканируйте QR-код заново.",
-          });
-          if (notif) onNotify?.(notif);
-          return;
-        }
-
-        const delayMs = isRestartRequired
-          ? 1_000
-          : Math.min(30_000, 3_000 * Math.pow(2, reconnectAttempt));
-        if (isRestartRequired) {
-          reconnectAttempt = 0;
-        } else {
-          reconnectAttempt++;
-        }
-
-        setStatus(
-          "connecting",
-          `Переподключение WhatsApp (${Math.round(delayMs / 1000)} сек)...`
-        );
-        reconnectTimer = setTimeout(() => {
-          reconnectTimer = null;
-          connect().catch((err) => {
-            store.addLog(`[whatsapp] Ошибка переподключения: ${err.message}`, "warn");
-          });
-        }, delayMs);
-      }
+    activeClient.initialize().catch((err) => {
+      if (client !== activeClient) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      client = null;
+      qrDataUrl = null;
+      setStatus("disconnected", `Не удалось запустить WhatsApp Chrome: ${msg}`);
+      store.addLog(`[whatsapp] Ошибка инициализации Chrome: ${msg}`, "error");
     });
   }
 
-  async function waitForQrOrOpen(timeoutMs = 8_000) {
+  async function waitForQrOrReady(timeoutMs = 18_000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (connectionStatus === "logged_in" || qrDataUrl) {
+      if (connectionStatus === "logged_in" || qrDataUrl || connectionStatus === "disconnected") {
         break;
       }
-      await sleep(250);
+      await sleep(300);
     }
   }
 
@@ -803,35 +797,38 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     if (!force && isReady()) {
       return { ok: true, ...getStatus() };
     }
-    if (!force && connectingPromise) {
-      await connectingPromise.catch(() => {});
-      return { ok: connectionStatus === "logged_in" || Boolean(qrDataUrl), ...getStatus() };
+    if (!force && initializingPromise) {
+      await initializingPromise.catch(() => {});
+      return { ok: true, ...getStatus() };
     }
-    connectingPromise = startSocketInternal().finally(() => {
-      connectingPromise = null;
+    initializingPromise = startClientInternal().finally(() => {
+      initializingPromise = null;
     });
-    await connectingPromise;
+    await initializingPromise;
     return { ok: true, ...getStatus() };
   }
 
   async function connectIfSaved() {
-    const credsPath = path.join(authDir, "creds.json");
-    if (!fs.existsSync(credsPath)) {
-      return { ok: false, status: "disconnected", message: "Сохранённая сессия не найдена." };
+    if (!fs.existsSync(sessionDir)) {
+      return { ok: false, status: "disconnected", message: "Сохранённая сессия Chrome не найдена." };
     }
     return connect();
   }
 
   async function openWhatsApp() {
     try {
-      if (!isReady() && (!sock || connectionStatus === "disconnected")) {
+      if (isReady() && client?.pupPage) {
+        await client.pupPage.bringToFront().catch(() => {});
+        return { ok: true, ...getStatus() };
+      }
+      if (!client || connectionStatus === "disconnected") {
         await connect();
       }
-      await waitForQrOrOpen(8_000);
-      return { ok: true, ...getStatus() };
+      await waitForQrOrReady(18_000);
+      return { ok: connectionStatus !== "disconnected", ...getStatus() };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setStatus("disconnected", `Ошибка подключения WhatsApp: ${msg}`);
+      setStatus("disconnected", `Ошибка запуска WhatsApp Chrome: ${msg}`);
       return { ok: false, ...getStatus() };
     }
   }
@@ -842,45 +839,41 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
 
   async function logout() {
     manualDisconnect = true;
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-    if (historyDraftTimer) {
-      clearTimeout(historyDraftTimer);
-      historyDraftTimer = null;
+    if (initialSyncTimer) {
+      clearTimeout(initialSyncTimer);
+      initialSyncTimer = null;
     }
     for (const id of [...pendingDraftTimers.keys()]) {
       clearDraftTimer(id);
     }
-    const active = sock;
-    sock = null;
+
+    const active = client;
+    client = null;
     if (active) {
       try {
         await active.logout();
       } catch {
-        // Ignore if already closed
+        // Ignore logout errors if already closed
       }
       try {
-        active.ev.removeAllListeners();
-        active.end(undefined);
+        active.removeAllListeners();
+        await active.destroy();
       } catch {
         // Ignore
       }
     }
-    fs.rmSync(authDir, { recursive: true, force: true });
+
+    fs.rmSync(sessionDir, { recursive: true, force: true });
     lidMap.clear();
     verifiedJidByPhone.clear();
-    lastIncomingKeyByPartner.clear();
     qrDataUrl = null;
     connectedPhone = null;
     connectedName = null;
-    reconnectAttempt = 0;
     setStatus(
       "disconnected",
-      "Вы вышли из WhatsApp. Нажмите «Подключить WhatsApp (QR)» для нового входа."
+      "Вы вышли из WhatsApp Chrome. Нажмите «Открыть WhatsApp (Chrome)» для нового входа."
     );
-    store.addLog("[whatsapp] Выход из сессии WhatsApp выполнен.", "info");
+    store.addLog("[whatsapp] Выход из сессии WhatsApp Chrome выполнен.", "info");
     return { ok: true, ...getStatus() };
   }
 
@@ -893,7 +886,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
       return {
         ok: false,
         authRequired: true,
-        message: "WhatsApp не подключён. Отсканируйте QR-код в разделе «Партнёры».",
+        message: "WhatsApp Chrome не подключён. Нажмите «Открыть WhatsApp (Chrome)».",
       };
     }
     if (sendBusy) {
@@ -910,9 +903,8 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     try {
       let jid = verifiedJidByPhone.get(cleanPhone) || null;
       if (!jid) {
-        const results = await sock.onWhatsApp(cleanPhone);
-        const match = Array.isArray(results) ? results.find((r) => r?.exists) : null;
-        if (!match?.jid) {
+        const numberId = await client.getNumberId(cleanPhone);
+        if (!numberId?._serialized) {
           store.upsertPartner({ ...partner, status: "invalid_number" });
           store.addLog(
             `[whatsapp] ${partner.name}: номер ${partner.displayPhone || cleanPhone} не зарегистрирован в WhatsApp.`,
@@ -925,30 +917,32 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
             message: `Номер ${partner.displayPhone || cleanPhone} не найден в WhatsApp.`,
           };
         }
-        jid = match.jid;
+        jid = numberId._serialized;
         verifiedJidByPhone.set(cleanPhone, jid);
       }
 
-      // Native protocol anti-ban: read receipt + realistic composing indicator
-      const incomingKey = lastIncomingKeyByPartner.get(partner.id);
-      if (incomingKey) {
-        await sock.readMessages([incomingKey]).catch(() => {});
-        lastIncomingKeyByPartner.delete(partner.id);
-        await sleep(randInt(800, 1_800));
+      // Human cadence inside real WhatsApp Web Chrome
+      const chat = await client.getChatById(jid).catch(() => null);
+      if (chat) {
+        await chat.sendSeen().catch(() => {});
+        await sleep(randInt(700, 1_500));
+        await chat.sendStateTyping().catch(() => {});
       }
 
-      await sock.sendPresenceUpdate("composing", jid).catch(() => {});
       const typingMs = Math.min(14_000, Math.max(2_500, cleanText.length * randInt(35, 65)));
       await sleep(typingMs);
-      await sock.sendPresenceUpdate("paused", jid).catch(() => {});
-      await sleep(randInt(350, 800));
 
-      if (!sock || connectionStatus !== "logged_in") {
-        return { ok: false, authRequired: true, message: "Соединение WhatsApp прервалось перед отправкой." };
+      if (chat) {
+        await chat.clearState().catch(() => {});
+        await sleep(randInt(350, 800));
       }
 
-      const sent = await sock.sendMessage(jid, { text: cleanText });
-      const waId = sent?.key?.id || "";
+      if (!isReady()) {
+        return { ok: false, authRequired: true, message: "WhatsApp Chrome отключился перед отправкой." };
+      }
+
+      const sent = await client.sendMessage(jid, cleanText, { sendSeen: false });
+      const waId = sent?.id?._serialized || sent?.id?.id || "";
       if (waId) rememberBounded(sentWaIds, waId, 500);
 
       clearDraftTimer(partnerId);
@@ -999,7 +993,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
       return {
         ok: false,
         authRequired: true,
-        message: "Сначала подключите WhatsApp по QR-коду в разделе «Партнёры».",
+        message: "Сначала подключите WhatsApp Chrome в разделе «Партнёры».",
       };
     }
 
@@ -1017,7 +1011,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     if (remainingToday <= 0) {
       return {
         ok: false,
-        message: "Дневной лимит безопасной рассылки исчерпан (10 новых чатов в день). Продолжим завтра.",
+        message: `Дневной лимит безопасной рассылки исчерпан (${MAX_COLD_PER_DAY} новых чатов в день). Продолжим завтра.`,
       };
     }
 
@@ -1051,7 +1045,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
               : target.initialPitch;
           const res = await sendMessage(target.id, textToSend);
           if (res.authRequired) {
-            store.addLog("[whatsapp] Рассылка приостановлена — подключите WhatsApp по QR.", "error");
+            store.addLog("[whatsapp] Рассылка приостановлена — подключите WhatsApp Chrome.", "error");
             break;
           }
           if (!res.ok) {
@@ -1095,47 +1089,32 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     return {
       ok: true,
       started: targets.length,
-      message: `Запущена безопасная отправка на ${targets.length} магазинов (пауза 2.5–5 мин, лимит 10/день).`,
+      message: `Запущена безопасная отправка на ${targets.length} магазинов (пауза 2.5–5 мин, лимит ${MAX_COLD_PER_DAY}/день).`,
     };
   }
 
   async function checkIncomingReplies({ autoReply = true, siteStats = {} } = {}) {
-    const activePartners = store
-      .getPartners()
-      .filter((item) => item.status === "sent" || item.status === "replied");
-
-    let checked = 0;
-    let draftsCreated = 0;
-    replyCancel = false;
-
-    if (autoReply) {
-      for (const partner of activePartners) {
-        if (replyCancel) break;
-        if (!hasUnansweredHumanMessage(partner)) continue;
-        if (partner.pendingDraft && partner.pendingDraft.status !== "rejected") continue;
-        checked++;
-        const gen = await generateDraftForPartner(partner.id, { siteStats });
-        if (gen.ok) draftsCreated++;
-      }
+    if (!isReady()) {
+      return {
+        ok: false,
+        authRequired: true,
+        message: "WhatsApp Chrome не подключён. Нажмите «Открыть WhatsApp (Chrome)».",
+      };
     }
 
-    const statusNote = isReady()
-      ? "WhatsApp подключён в реальном времени."
-      : "WhatsApp не подключён — отсканируйте QR.";
-    const msg =
-      draftsCreated > 0
-        ? `Подготовлено черновиков на одобрение: ${draftsCreated}. ${statusNote}`
-        : `Новых неотвеченных сообщений без черновика нет. ${statusNote}`;
-
+    const stats = await syncPartnerHistories({ runDrafts: autoReply, siteStats });
+    const parts = [`Синхронизировано чатов: ${stats.matchedChats}`];
+    if (stats.newReplies > 0) parts.push(`новых сообщений: ${stats.newReplies}`);
+    if (stats.draftsCreated > 0) parts.push(`черновиков на одобрение: ${stats.draftsCreated}`);
     return {
       ok: true,
-      checked,
-      newReplies: 0,
-      draftsCreated,
+      checked: stats.matchedChats,
+      newReplies: stats.newReplies,
+      draftsCreated: stats.draftsCreated,
       aiRepliesSent: 0,
       skippedAutoGreetings: 0,
       hasMoreUnanswered: false,
-      message: msg,
+      message: `${parts.join(", ")}.`,
     };
   }
 
@@ -1241,22 +1220,18 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     manualDisconnect = true;
     batchCancel = true;
     replyCancel = true;
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
     if (stateSyncTimer) {
       clearTimeout(stateSyncTimer);
       stateSyncTimer = null;
     }
-    if (historyDraftTimer) {
-      clearTimeout(historyDraftTimer);
-      historyDraftTimer = null;
+    if (initialSyncTimer) {
+      clearTimeout(initialSyncTimer);
+      initialSyncTimer = null;
     }
     for (const id of [...pendingDraftTimers.keys()]) {
       clearDraftTimer(id);
     }
-    teardownSocket();
+    await teardownClient();
   }
 
   return {
@@ -1275,7 +1250,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
     reachOutToNextPartner,
     isReady,
     isBrowserOpen: isReady,
-    isBusy: () => sendBusy,
+    isBusy: () => sendBusy || syncBusy,
     isBatchRunning: () => batchRunning,
     close,
   };

@@ -380,8 +380,8 @@ export function PartnersPanel() {
   const waLabel =
     waStatus === "logged_in"
       ? waConnectedPhone
-        ? `WhatsApp · ${waConnectedPhone}`
-        : "WhatsApp в сети"
+        ? `WhatsApp Chrome · ${waConnectedPhone}`
+        : "WhatsApp Chrome в сети"
       : waStatus === "needs_qr"
       ? "Отсканируйте QR"
       : waStatus === "connecting"
@@ -419,12 +419,12 @@ export function PartnersPanel() {
                 onClick={() =>
                   runAction(
                     () => api.openWhatsApp(),
-                    "Отсканируйте QR-код ниже в WhatsApp на телефоне."
+                    "Открывается Google Chrome с WhatsApp Web — отсканируйте QR-код."
                   )
                 }
               >
                 <QrCode size={14} />
-                Подключить WhatsApp (QR)
+                Открыть WhatsApp (Chrome)
               </M3Button>
             ) : (
               <>
@@ -434,7 +434,7 @@ export function PartnersPanel() {
                   onClick={() => runAction(() => api.checkPartnerReplies())}
                 >
                   <MessageSquare size={14} />
-                  Синхр. ИИ
+                  Синхр. чаты
                 </M3Button>
                 <M3Button
                   variant="tonal"
@@ -442,7 +442,7 @@ export function PartnersPanel() {
                   onClick={() => {
                     if (
                       window.confirm(
-                        "Отключить текущую сессию WhatsApp? Потребуется снова отсканировать QR-код."
+                        "Отключить текущую сессию WhatsApp Chrome? Потребуется снова отсканировать QR-код."
                       )
                     ) {
                       void runAction(() => api.logoutWhatsApp(), "WhatsApp отключён.");
@@ -470,7 +470,7 @@ export function PartnersPanel() {
               onClick={() =>
                 runAction(
                   () => api.updateSettings({ whatsappAutoReply: true }),
-                  "ИИ-агент запущен: сам пишет новым магазинам (09:00–21:30, до 10/день) и готовит черновики на одобрение."
+                  "ИИ-агент запущен: сам пишет новым магазинам (09:00–21:30, до 8/день) и готовит черновики на одобрение."
                 )
               }
             >
@@ -536,8 +536,8 @@ export function PartnersPanel() {
               <li>Откройте WhatsApp на телефоне</li>
               <li>Настройки → Связанные устройства → Привязать устройство</li>
               <li>
-                Наведите камеру на QR-код — переписки синхронизируются в реальном
-                времени без браузера
+                Открыто окно Google Chrome с официальным WhatsApp Web — отсканируйте
+                QR-код прямо в Chrome или здесь выше
               </li>
             </ol>
             <span className="messenger-qr-note">

@@ -80,7 +80,7 @@ function setupAutoUpdater() {
 
   updateTimer = setInterval(() => {
     autoUpdater.checkForUpdates().catch(() => {});
-  }, 15 * 60 * 1000);
+  }, 5 * 60 * 1000);
 }
 
 const gotLock = app.requestSingleInstanceLock();

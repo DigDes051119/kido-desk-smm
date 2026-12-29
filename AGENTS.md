@@ -42,3 +42,4 @@ npm.cmd run release:exe    # build:web + electron-builder --win nsis --publish a
 - Do not commit secrets from `.env` or runtime session/profile artifacts in `data/`.
 - Run `npm.cmd run typecheck` and `npm.cmd run build:web` after frontend changes.
 - Frontend uses `__APP_VERSION__` injected from `package.json` by `vite.config.ts`.
+- **Releases & Auto-Updates:** Do NOT manually kill or reinstall the local `.exe`. Always bump version in `package.json` and `mobile/android/app/build.gradle`, commit, tag `vX.Y.Z`, and push `origin main --follow-tags` so GitHub Actions builds and publishes both `.exe` (`latest.yml` for `electron-updater`) and `.apk` to GitHub Releases, and Vercel auto-updates Android OTA.

@@ -316,6 +316,7 @@ export default function App() {
 
   const activeNotifs = notifications.filter((n) => !n.dismissed);
   const authAlerts = activeNotifs.filter((n) => n.type === "auth_required");
+  const aiActive = Boolean(pwStatus?.settings?.autoReply || pwStatus?.settings?.whatsappAutoReply);
   const pendingApprovalCount = (pwStatus?.pendingReplies || []).filter(
     (r) => r.status === "pending"
   ).length;
@@ -447,6 +448,40 @@ export default function App() {
           </button>
 
           <div className="m3-sidebar-footer">
+            {aiActive ? (
+              <button
+                type="button"
+                className="m3-btn m3-btn-danger"
+                style={{ width: "100%", height: 36, fontSize: 12.5, marginBottom: 8 }}
+                onClick={async () => {
+                  try {
+                    await api.stopAllAi();
+                    await loadAll();
+                  } catch {
+                    // ignore transient errors
+                  }
+                }}
+              >
+                <Square size={12} fill="currentColor" />
+                <span>Стоп ИИ (выкл. ответы)</span>
+              </button>
+            ) : (
+              <div
+                style={{
+                  width: "100%",
+                  textAlign: "center",
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  color: "var(--ink-muted)",
+                  background: "var(--bg-tile)",
+                  borderRadius: 999,
+                  padding: "6px 10px",
+                  marginBottom: 8,
+                }}
+              >
+                ИИ ответы остановлены
+              </div>
+            )}
             {isDesktop && (
               <button
                 type="button"

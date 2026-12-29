@@ -250,6 +250,30 @@ export function PartnersPanel() {
             <MessageSquare size={15} />
             Проверить ответы
           </M3Button>
+          {data?.whatsappAutoReply ? (
+            <M3Button
+              variant="danger"
+              disabled={busy}
+              onClick={() => runAction(() => api.stopAllAi(), "Все автоответы ИИ остановлены.")}
+            >
+              <Square size={14} />
+              Остановить ИИ
+            </M3Button>
+          ) : (
+            <M3Button
+              variant="tonal"
+              disabled={busy}
+              onClick={() =>
+                runAction(
+                  () => api.updateSettings({ whatsappAutoReply: true }),
+                  "Автономные ответы DeepSeek включены."
+                )
+              }
+            >
+              <Play size={14} />
+              Включить ИИ
+            </M3Button>
+          )}
           {data?.batchRunning ? (
             <M3Button
               variant="danger"

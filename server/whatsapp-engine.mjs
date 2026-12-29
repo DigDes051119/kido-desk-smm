@@ -13,7 +13,7 @@ const MAX_AI_REPLIES_PER_PARTNER = 8;
 const MIN_CHAT_REPLY_COOLDOWN_MS = 3 * 60 * 1000;
 
 const AUTO_GREETING_RE =
-  /спасибо[\s,]*что\s+написали|мы\s+скоро\s+ответим|ответим\s+в\s+ближайшее\s+время|сейчас\s+не\s+в\s+сети|вне\s+рабоч|благодарим\s+за\s+обращение|чем\s+я\s+могу\s+вам\s+помочь|чем\s+могу\s+помочь|кандай\s+жардам\s+бере\s+алам|автоматическ\w*\s+сообщени|оставьте\s+ваше\s+сообщение/i;
+  /спасибо[\s,]*что\s+написали|мы\s+скоро\s+ответим|ответим\s+в\s+ближайшее\s+время|сейчас\s+не\s+в\s+сети|вне\s+рабоч|благодарим\s+за\s+обращение|чем\s+я\s+могу\s+вам\s+помочь|чем\s+могу\s+помочь|кандай\s+жардам\s+бере\s+алам|автоматическ\w*\s+сообщени|оставьте\s+ваше\s+сообщение|вас\s+приветствует|для\s+оформления\s+заказа|консультанты\s+ответят|менеджер\w*\s+ответят|наш\s+график|режим\s+работы|добро\s+пожаловать\s+в|при\s+первой\s+же\s+возможности/i;
 
 export function isBusinessAutoGreeting(text) {
   return AUTO_GREETING_RE.test(String(text || ""));
@@ -125,6 +125,22 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
   let busy = false;
   let batchRunning = false;
   let batchCancel = false;
+  let replyCancel = false;
+
+  function stopAiReplies() {
+    replyCancel = true;
+  }
+
+  async function waitCancellable(ms) {
+    const endAt = Date.now() + ms;
+    while (Date.now() < endAt) {
+      if (replyCancel || !store.readState().settings.whatsappAutoReply) {
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(400, endAt - Date.now())));
+    }
+    return !replyCancel && Boolean(store.readState().settings.whatsappAutoReply);
+  }
 
   const profileDir = path.join(store.profilesDir, "whatsapp");
 
@@ -673,6 +689,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     }
 
     busy = true;
+    replyCancel = false;
     let checked = 0;
     let newReplies = 0;
     let aiRepliesSent = 0;
@@ -771,6 +788,10 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         }
 
         if (!autoReply) continue;
+        if (replyCancel || !store.readState().settings.whatsappAutoReply) {
+          store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем.", "warn");
+          break;
+        }
         if (!hasUnansweredHumanMessage(latestPartner)) continue;
 
         if (countAiTurnsForPartner(latestPartner) >= MAX_AI_REPLIES_PER_PARTNER) {
@@ -802,7 +823,16 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
             `[whatsapp] Антибан-пауза ${Math.round(pauseMs / 1000)} сек перед автоответом в ${partner.name}...`,
             "info"
           );
-          await p.waitForTimeout(pauseMs);
+          const okPause = await waitCancellable(pauseMs);
+          if (!okPause) {
+            store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем.", "warn");
+            break;
+          }
+        }
+
+        if (replyCancel || !store.readState().settings.whatsappAutoReply) {
+          store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем.", "warn");
+          break;
         }
 
         const gen = await generatePartnerReply({
@@ -825,7 +855,11 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
           `[whatsapp] Читаю переписку с ${partner.name} и думаю перед набором...`,
           "info"
         );
-        await humanDelay(p, 12_000, 28_000);
+        const okThink = await waitCancellable(randInt(12_000, 28_000));
+        if (!okThink || replyCancel || !store.readState().settings.whatsappAutoReply) {
+          store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем.", "warn");
+          break;
+        }
 
         const composer = p.locator('footer div[contenteditable="true"]').last();
         if (!(await composer.isVisible().catch(() => false))) {
@@ -842,7 +876,15 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         }
 
         try {
+          if (replyCancel || !store.readState().settings.whatsappAutoReply) {
+            store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем.", "warn");
+            break;
+          }
           await typeWhatsAppMessage(p, composer, gen.reply);
+          if (replyCancel || !store.readState().settings.whatsappAutoReply) {
+            store.addLog("[whatsapp] Автоответы ИИ остановлены пользователем перед отправкой.", "warn");
+            break;
+          }
           const sendBtn = p
             .locator(
               'footer button[aria-label="Отправить"], footer button[aria-label="Send"], footer span[data-icon="send"], footer span[data-icon="wds-ic-send-filled"]'
@@ -944,6 +986,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     sendMessage,
     startOutreachBatch,
     stopBatch,
+    stopAiReplies,
     checkIncomingReplies,
     isBrowserOpen,
     isBusy: () => busy,

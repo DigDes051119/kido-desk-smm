@@ -1056,6 +1056,9 @@ export const api = {
       15_000
     ),
 
+  stopAllAi: () =>
+    req<{ ok: boolean; message?: string }>("/api/ai/stop-all", { method: "POST" }),
+
   stopPartnerOutreachBatch: () =>
     req<{ ok: boolean }>("/api/partners/outreach-stop", { method: "POST" }),
 

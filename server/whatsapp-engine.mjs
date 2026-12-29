@@ -628,6 +628,9 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
         clientId: "kido-desk",
         dataPath: authDataPath,
       }),
+      webVersionCache: { type: "none" },
+      userAgent: false,
+      authTimeoutMs: 60_000,
       puppeteer: {
         headless: false,
         executablePath,
@@ -652,6 +655,12 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
         "needs_qr",
         "Отсканируйте QR-код в открывшемся окне Chrome или прямо здесь (WhatsApp → Связанные устройства)."
       );
+    });
+
+    activeClient.on("loading_screen", (percent) => {
+      if (client !== activeClient || connectionStatus === "logged_in") return;
+      const pct = Number.isFinite(Number(percent)) ? Math.round(Number(percent)) : 0;
+      setStatus("connecting", `Загрузка чатов WhatsApp (${pct}%)...`);
     });
 
     activeClient.on("authenticated", () => {

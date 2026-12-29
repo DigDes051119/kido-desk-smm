@@ -244,6 +244,20 @@ export function createSupabaseSync() {
     }
   }
 
+  function buildFullRuntimePayload(local) {
+    const pw = { ...(local.playwrightState || {}) };
+    if (pw.whatsapp && typeof pw.whatsapp === "object") {
+      const { qrDataUrl: _omitQr, ...restWa } = pw.whatsapp;
+      pw.whatsapp = restWa;
+    }
+    return {
+      ...pw,
+      repliedComments: (local.repliedComments || []).slice(0, 100),
+      pendingReplies: (local.pendingReplies || []).slice(0, 100),
+      partners: (local.partners || []).slice(0, 100),
+    };
+  }
+
   async function pullState(store) {
     try {
       const [postsRes, notifsRes, rtRes] = await Promise.all([
@@ -274,7 +288,7 @@ export function createSupabaseSync() {
 
       if (remotePosts.length === 0 && local.posts.length > 0) {
         await pushAllPosts(local.posts);
-        await pushRuntimeState(local.settings, local.playwrightState);
+        await pushRuntimeState(local.settings, buildFullRuntimePayload(local));
         return true;
       }
 
@@ -379,11 +393,18 @@ export function createSupabaseSync() {
                   const locDraftTs = locDraft?.updatedAt
                     ? new Date(locDraft.updatedAt).getTime()
                     : 0;
+                  const locUpdatedTs = loc.updatedAt
+                    ? new Date(loc.updatedAt).getTime()
+                    : 0;
                   const sameIdPending =
                     locDraft &&
                     locDraft.id === remDraft.id &&
                     (!locDraft.status || locDraft.status === "pending");
-                  if (sameIdPending || (!locDraft && remDraftTs > 0) || remDraftTs >= locDraftTs) {
+                  if (
+                    sameIdPending ||
+                    (!locDraft && remDraftTs > locUpdatedTs) ||
+                    (locDraft && remDraftTs >= locDraftTs)
+                  ) {
                     local.partners[i] = {
                       ...local.partners[i],
                       pendingDraft: {
@@ -437,7 +458,7 @@ export function createSupabaseSync() {
           }
 
           if (localIsNewer) {
-            pushRuntimeState(local.settings, local.playwrightState).catch(() => {});
+            pushRuntimeState(local.settings, buildFullRuntimePayload(local)).catch(() => {});
           }
         }
       }

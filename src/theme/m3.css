@@ -2441,6 +2441,66 @@ select {
   gap: 10px;
 }
 
+.messenger-qr-card {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 16px 18px;
+  border-radius: 22px;
+  background: #ffffff;
+  border: 1px solid #dbe8fa;
+  box-shadow: var(--shadow-card);
+  flex-wrap: wrap;
+}
+
+.messenger-qr-frame {
+  flex: 0 0 auto;
+  width: 184px;
+  height: 184px;
+  border-radius: 16px;
+  background: #ffffff;
+  padding: 8px;
+  border: 1px solid #dbe6f6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.messenger-qr-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.messenger-qr-info {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.messenger-qr-info h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.messenger-qr-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.messenger-qr-note {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
 .messenger-shell {
   display: grid;
   grid-template-columns: 336px minmax(0, 1fr);

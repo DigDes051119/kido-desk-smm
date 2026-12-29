@@ -1111,6 +1111,13 @@ export const api = {
       30_000
     ),
 
+  logoutWhatsApp: () =>
+    req<{ ok: boolean; status?: string; message?: string }>(
+      "/api/partners/whatsapp/logout",
+      { method: "POST" },
+      15_000
+    ),
+
   sendPartnerMessage: (id: string, text: string) =>
     withCloudFallback(
       () =>

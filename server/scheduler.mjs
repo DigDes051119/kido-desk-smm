@@ -167,21 +167,25 @@ export function createScheduler(
         }
       }
 
-      // 4. Process approved WhatsApp actions from Android/PC & poll replies (draft-only approval mode)
+      // 4. Process approved WhatsApp actions from Android/PC & lightweight catch-up draft check
       if (whatsappEngine && !whatsappEngine.isBusy() && !whatsappEngine.isBatchRunning()) {
-        const waReady =
-          whatsappEngine.isBrowserOpen() ||
-          state.playwrightState?.whatsapp?.status === "logged_in";
+        const waReady = Boolean(whatsappEngine.isReady?.() ?? whatsappEngine.isBrowserOpen?.());
         if (waReady) {
           await whatsappEngine.processApprovedPartnerActions();
         }
 
-        const hasActivePartners = (state.partners || []).some(
-          (item) => item.status === "sent" || item.status === "replied"
-        );
+        const hasActiveUnanswered =
+          Boolean(state.settings.whatsappAutoReply) &&
+          (state.partners || []).some((item) => {
+            if (item.status !== "sent" && item.status !== "replied") return false;
+            if (item.pendingDraft && item.pendingDraft.status !== "rejected") return false;
+            const msgs = Array.isArray(item.messages) ? item.messages : [];
+            return msgs.length > 0 && msgs[msgs.length - 1].direction === "in";
+          });
+
         if (
           waReady &&
-          hasActivePartners &&
+          hasActiveUnanswered &&
           !isNightTimeBishkek(now) &&
           now >= nextWhatsappCheckAtMs &&
           !whatsappEngine.isBusy() &&
@@ -194,11 +198,10 @@ export function createScheduler(
                 .catch(() => ({}))
             : {};
           await whatsappEngine.checkIncomingReplies({
-            autoReply: Boolean(state.settings.whatsappAutoReply),
+            autoReply: true,
             siteStats,
-            forceFullScan: false,
           });
-          nextWhatsappCheckAtMs = now + randomInt(120, 180) * 1000;
+          nextWhatsappCheckAtMs = now + 5 * 60 * 1000;
           onRuntimeChanged?.();
         }
       }
@@ -212,9 +215,7 @@ export function createScheduler(
         !whatsappEngine.isBusy() &&
         !whatsappEngine.isBatchRunning()
       ) {
-        const waReady =
-          whatsappEngine.isBrowserOpen() ||
-          state.playwrightState?.whatsapp?.status === "logged_in";
+        const waReady = Boolean(whatsappEngine.isReady?.() ?? whatsappEngine.isBrowserOpen?.());
         const hasNewPartners = (state.partners || []).some((item) => item.status === "new");
         if (waReady && hasNewPartners) {
           await whatsappEngine.reachOutToNextPartner();

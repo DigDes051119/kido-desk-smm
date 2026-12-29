@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   CheckCheck,
   CheckCircle2,
+  LogOut,
   MessageSquare,
   Play,
   Plus,
@@ -10,7 +11,6 @@ import {
   RefreshCw,
   Search,
   Send,
-  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -361,13 +361,31 @@ export function PartnersPanel() {
   }
 
   const waStatus = data?.whatsapp?.status || "unknown";
+  const waConnectedPhone = data?.whatsapp?.connectedPhone || null;
+  const waQrDataUrl = data?.whatsapp?.qrDataUrl || null;
+
+  useEffect(() => {
+    if (isCloud) return;
+    if (waStatus !== "needs_qr" && waStatus !== "connecting") return;
+    const fastTimer = setInterval(() => void load(), 3_000);
+    return () => clearInterval(fastTimer);
+  }, [isCloud, waStatus, load]);
+
   const waTone =
-    waStatus === "logged_in" ? "success" : waStatus === "needs_qr" ? "warning" : "secondary";
+    waStatus === "logged_in"
+      ? "success"
+      : waStatus === "needs_qr" || waStatus === "connecting"
+      ? "warning"
+      : "secondary";
   const waLabel =
     waStatus === "logged_in"
-      ? "WhatsApp активен"
+      ? waConnectedPhone
+        ? `WhatsApp · ${waConnectedPhone}`
+        : "WhatsApp в сети"
       : waStatus === "needs_qr"
-      ? "Нужен QR"
+      ? "Отсканируйте QR"
+      : waStatus === "connecting"
+      ? "Подключение…"
       : "Не подключён";
 
   const selectedPalette = selected ? getAvatarPalette(selected.id) : AVATAR_PALETTES[0];
@@ -393,34 +411,49 @@ export function PartnersPanel() {
         </div>
 
         <div className="messenger-topbar-actions">
-          {!isCloud && (
-            <>
+          {!isCloud &&
+            (waStatus !== "logged_in" ? (
               <M3Button
                 variant="tonal"
                 disabled={busy}
-                onClick={() => runAction(() => api.openWhatsApp(), "Окно WhatsApp Web открыто.")}
+                onClick={() =>
+                  runAction(
+                    () => api.openWhatsApp(),
+                    "Отсканируйте QR-код ниже в WhatsApp на телефоне."
+                  )
+                }
               >
                 <QrCode size={14} />
-                QR
+                Подключить WhatsApp (QR)
               </M3Button>
-              <M3Button
-                variant="tonal"
-                disabled={busy}
-                onClick={() => runAction(() => api.checkWhatsAppSession())}
-              >
-                <ShieldCheck size={14} />
-                Вход
-              </M3Button>
-              <M3Button
-                variant="tonal"
-                disabled={busy}
-                onClick={() => runAction(() => api.checkPartnerReplies())}
-              >
-                <MessageSquare size={14} />
-                Проверить
-              </M3Button>
-            </>
-          )}
+            ) : (
+              <>
+                <M3Button
+                  variant="tonal"
+                  disabled={busy}
+                  onClick={() => runAction(() => api.checkPartnerReplies())}
+                >
+                  <MessageSquare size={14} />
+                  Синхр. ИИ
+                </M3Button>
+                <M3Button
+                  variant="tonal"
+                  disabled={busy}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        "Отключить текущую сессию WhatsApp? Потребуется снова отсканировать QR-код."
+                      )
+                    ) {
+                      void runAction(() => api.logoutWhatsApp(), "WhatsApp отключён.");
+                    }
+                  }}
+                >
+                  <LogOut size={14} />
+                  Выйти
+                </M3Button>
+              </>
+            ))}
           {data?.whatsappAutoReply ? (
             <M3Button
               variant="danger"
@@ -477,6 +510,41 @@ export function PartnersPanel() {
           >
             <X size={14} />
           </button>
+        </div>
+      )}
+
+      {!isCloud && (waStatus === "needs_qr" || waStatus === "connecting") && (
+        <div className="messenger-qr-card">
+          <div className="messenger-qr-frame">
+            {waQrDataUrl ? (
+              <img
+                src={waQrDataUrl}
+                alt="WhatsApp QR-код"
+                className="messenger-qr-img"
+              />
+            ) : (
+              <RefreshCw size={28} className="kido-spin kido-text-muted" />
+            )}
+          </div>
+          <div className="messenger-qr-info">
+            <h2>
+              {waQrDataUrl
+                ? "Подключите WhatsApp по QR-коду"
+                : "Подключение к WhatsApp…"}
+            </h2>
+            <ol className="messenger-qr-steps">
+              <li>Откройте WhatsApp на телефоне</li>
+              <li>Настройки → Связанные устройства → Привязать устройство</li>
+              <li>
+                Наведите камеру на QR-код — переписки синхронизируются в реальном
+                времени без браузера
+              </li>
+            </ol>
+            <span className="messenger-qr-note">
+              {data?.whatsapp?.message ||
+                "Сессия сохраняется на ПК и переподключается автоматически."}
+            </span>
+          </div>
         </div>
       )}
 

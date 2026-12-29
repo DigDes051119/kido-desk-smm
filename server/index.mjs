@@ -62,9 +62,13 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     onReplyApprovalNeeded: (notif) => notifyWithSync(notif),
   });
   const whatsappEngine = createWhatsAppEngine(store, {
-    getSharedContext: () => playwrightEngine.ensureContext("threads"),
     onNotify: notifyWithSync,
     onStateChanged: syncRuntime,
+    getSiteStats: () =>
+      kidoAdmin
+        .getOverview()
+        .then((o) => o.analytics?.traffic || {})
+        .catch(() => ({})),
   });
   const scheduler = createScheduler(store, playwrightEngine, {
     whatsappEngine,
@@ -326,13 +330,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       target.updatedAt = new Date().toISOString();
       store.writeState(fresh);
       supabaseSync.pushPost(target).catch(() => {});
-      supabaseSync
-        .pushRuntimeState(sanitizeSettingsForCloud(fresh.settings), {
-          ...fresh.playwrightState,
-          repliedComments: (fresh.repliedComments || []).slice(0, 100),
-          pendingReplies: (fresh.pendingReplies || []).slice(0, 100),
-        })
-        .catch(() => {});
+      syncRuntime();
     }
 
     res.status(result.ok ? 200 : 400).json({ ...result, post: target });
@@ -553,14 +551,14 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   // ---- Partner Outreach & WhatsApp AI Sales Manager ----
   app.get("/api/partners", (_req, res) => {
     const state = store.readState();
+    const liveWa = whatsappEngine.getStatus();
     res.json({
       partners: state.partners || [],
-      whatsapp: state.playwrightState.whatsapp || {
-        status: "unknown",
-        lastCheckedAt: null,
-        message: "Откройте WhatsApp Web и отсканируйте QR-код",
+      whatsapp: {
+        ...(state.playwrightState.whatsapp || {}),
+        ...liveWa,
       },
-      browserOpen: whatsappEngine.isBrowserOpen(),
+      browserOpen: whatsappEngine.isReady(),
       busy: whatsappEngine.isBusy(),
       batchRunning: whatsappEngine.isBatchRunning(),
       whatsappAutoReply: Boolean(state.settings.whatsappAutoReply),
@@ -634,6 +632,11 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
 
   app.post("/api/partners/whatsapp/check-session", async (_req, res) => {
     const result = await whatsappEngine.checkSession();
+    res.json(result);
+  });
+
+  app.post("/api/partners/whatsapp/logout", async (_req, res) => {
+    const result = await whatsappEngine.logout();
     res.json(result);
   });
 
@@ -846,6 +849,11 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   if (supabaseSync.enabled) {
     supabaseSync.pullState(store).catch(() => {});
   }
+
+  // Auto-reconnect WhatsApp Baileys WebSocket if credentials already exist
+  whatsappEngine.connectIfSaved().catch((err) => {
+    store.addLog(`[whatsapp] Не удалось автоподключиться: ${err.message}`, "warn");
+  });
 
   // Keep Threads Chrome window persistently open on startup
   playwrightEngine.openBrowser("threads").catch((err) => {

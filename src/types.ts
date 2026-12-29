@@ -294,7 +294,14 @@ export interface PartnerStore {
 
 export interface PartnersStateResponse {
   partners: PartnerStore[];
-  whatsapp: { status: string; lastCheckedAt: string | null; message: string };
+  whatsapp: {
+    status: string;
+    lastCheckedAt: string | null;
+    message: string;
+    qrDataUrl?: string | null;
+    connectedPhone?: string | null;
+    connectedName?: string | null;
+  };
   browserOpen: boolean;
   busy: boolean;
   batchRunning: boolean;

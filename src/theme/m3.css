@@ -2472,8 +2472,20 @@ select {
 
 .messenger-search {
   width: 100%;
-  min-height: 38px;
+  max-width: none;
+  flex: 0 0 auto;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
   padding: 0 12px;
+  background: #f2f6fc;
+  box-shadow: none;
+  border: 1px solid #e2ebf8;
+}
+
+.messenger-search:focus-within {
+  background: #ffffff;
+  border-color: var(--accent-blue);
 }
 
 .messenger-search-clear {

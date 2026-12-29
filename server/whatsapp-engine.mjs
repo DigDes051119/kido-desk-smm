@@ -773,17 +773,32 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
     });
   }
 
-  async function openPartnerFromSidebar(p, rowIndex, partner) {
+  async function openPartnerFromSidebar(p, matchedRow, partner) {
     try {
       const listLoc = p.locator('#pane-side [role="listitem"]');
-      const count = await listLoc.count().catch(() => 0);
-      const targetRow =
-        count > rowIndex
-          ? listLoc.nth(rowIndex)
-          : p.locator('#pane-side [data-testid="cell-frame-container"]').nth(rowIndex);
-      if (await targetRow.isVisible().catch(() => false)) {
-        await humanMoveAndClick(p, targetRow, 8_000);
-        await humanDelay(p, 1200, 2000);
+      const useListItem = (await listLoc.count().catch(() => 0)) > 0;
+      const baseLoc = useListItem
+        ? listLoc
+        : p.locator('#pane-side [data-testid="cell-frame-container"]');
+
+      let targetRow = null;
+      if (matchedRow?.title) {
+        const byTitle = baseLoc.filter({ hasText: matchedRow.title }).first();
+        if (await byTitle.isVisible().catch(() => false)) {
+          targetRow = byTitle;
+        }
+      }
+      if (!targetRow && Number.isInteger(matchedRow?.index)) {
+        const byIdx = baseLoc.nth(matchedRow.index);
+        if (await byIdx.isVisible().catch(() => false)) {
+          targetRow = byIdx;
+        }
+      }
+      if (!targetRow) return false;
+
+      await humanMoveAndClick(p, targetRow, 8_000);
+      const deadline = Date.now() + 4_000;
+      while (Date.now() < deadline) {
         const headerText = await p
           .locator("#main header")
           .first()
@@ -792,13 +807,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         if (headerText && matchPartnerToSidebarRow(partner, headerText)) {
           return true;
         }
-        // Even if header differs slightly, if composer is visible and we clicked the row, accept it
-        const composerVisible = await p
-          .locator('footer div[contenteditable="true"]')
-          .last()
-          .isVisible()
-          .catch(() => false);
-        if (composerVisible && headerText) return true;
+        await p.waitForTimeout(350);
       }
     } catch {
       // Fallback to goto below
@@ -916,7 +925,7 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         const matchedRow = sidebarMatchById.get(partner.id);
         let openedViaSidebar = false;
         if (matchedRow) {
-          openedViaSidebar = await openPartnerFromSidebar(p, matchedRow.index, partner);
+          openedViaSidebar = await openPartnerFromSidebar(p, matchedRow, partner);
         }
 
         if (!openedViaSidebar) {
@@ -935,6 +944,19 @@ export function createWhatsAppEngine(store, { getSharedContext, onNotify, onStat
         if (chatState !== "ready") {
           store.addLog(
             `[whatsapp] Чат ${partner.name} не загрузился при проверке (${chatState}).`,
+            "warn"
+          );
+          continue;
+        }
+
+        const activeHeaderText = await p
+          .locator("#main header")
+          .first()
+          .textContent()
+          .catch(() => "");
+        if (activeHeaderText && !matchPartnerToSidebarRow(partner, activeHeaderText)) {
+          store.addLog(
+            `[whatsapp] Пропуск: открыт чужой чат («${activeHeaderText.trim().slice(0, 40)}») вместо ${partner.name}.`,
             "warn"
           );
           continue;

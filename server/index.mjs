@@ -417,7 +417,10 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   });
 
   app.post("/api/playwright/check-replies", async (_req, res) => {
-    const result = await playwrightEngine.processAutoReplies({ maxToSend: 2 });
+    const result = await playwrightEngine.processAutoReplies({
+      maxToSend: 2,
+      isManual: true,
+    });
     syncRuntime();
     res.json(result);
   });
@@ -514,6 +517,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     if (typeof b.autoPublish === "boolean") {
       state.settings.autoPublish = b.autoPublish;
     }
+    const wasThreadsAuto = Boolean(state.settings.autoReply);
     if (typeof b.autoReply === "boolean") {
       state.settings.autoReply = b.autoReply;
     }
@@ -545,6 +549,9 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     store.writeState(state);
     if (!wasWaAuto && state.settings.whatsappAutoReply) {
       scheduler.triggerWhatsappCheckSoon();
+    }
+    if (!wasThreadsAuto && state.settings.autoReply) {
+      scheduler.triggerThreadsCheckSoon();
     }
     syncRuntime();
     res.json({ settings: sanitizeSettingsForClient(state.settings) });
@@ -648,19 +655,30 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     res.status(result.ok ? 200 : 400).json(result);
   });
 
-  app.post("/api/ai/stop-all", (_req, res) => {
+  app.post("/api/ai/stop-all", (req, res) => {
+    const scope = req.body?.scope === "whatsapp" ? "whatsapp" : "all";
     const state = store.readState();
     state.settings.whatsappAutoReply = false;
-    state.settings.autoReply = false;
+    if (scope === "all") {
+      state.settings.autoReply = false;
+    }
     store.writeState(state);
     whatsappEngine.stopBatch();
     whatsappEngine.stopAiReplies();
-    store.addLog("[ai] Глобальная остановка: все автоответы ИИ (WhatsApp + Threads) выключены.", "warn");
+    store.addLog(
+      scope === "whatsapp"
+        ? "[whatsapp] ИИ-агент WhatsApp остановлен (автопроверка Threads продолжает работать)."
+        : "[ai] Глобальная остановка: все автоответы ИИ (WhatsApp + Threads) выключены.",
+      "warn"
+    );
     syncRuntime();
     res.json({
       ok: true,
       settings: sanitizeSettingsForClient(state.settings),
-      message: "Все автоответы ИИ (WhatsApp и Threads) остановлены.",
+      message:
+        scope === "whatsapp"
+          ? "ИИ-агент WhatsApp остановлен. Автопроверка комментариев Threads продолжает работать."
+          : "Все автоответы ИИ (WhatsApp и Threads) остановлены.",
     });
   });
 

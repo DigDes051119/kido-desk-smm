@@ -80,6 +80,9 @@ export function createPlaywrightEngine(
   const lastPublishedMsByPlatform = new Map();
   const lastSeenReplyCountByPost = new Map();
   const lastRateLimitLogMs = new Map();
+  let autoCheckDayKey = "";
+  let autoChecksToday = 0;
+  const MAX_AUTO_CHECKS_PER_DAY = 18;
 
   function getProfileDir(platform) {
     const dir = path.join(store.profilesDir, platform);
@@ -916,7 +919,7 @@ export function createPlaywrightEngine(
     }
   }
 
-  async function processAutoReplies({ maxToSend = 1 } = {}) {
+  async function processAutoReplies({ maxToSend = 1, isManual = false } = {}) {
     if (busy) {
       return { ok: false, busy: true, message: "Playwright сейчас занят" };
     }
@@ -930,6 +933,16 @@ export function createPlaywrightEngine(
       return { ok: false, message: "Не задан DeepSeek API ключ" };
     }
 
+    const todayKey = bishkekDateKey(Date.now());
+    if (autoCheckDayKey !== todayKey) {
+      autoCheckDayKey = todayKey;
+      autoChecksToday = 0;
+    }
+    if (!isManual && autoChecksToday >= MAX_AUTO_CHECKS_PER_DAY) {
+      const msg = `Защита от бана: дневной лимит автопроверок комментариев (${MAX_AUTO_CHECKS_PER_DAY}) достигнут. Продолжим завтра.`;
+      return { ok: true, rateLimited: true, replied: 0, message: msg };
+    }
+
     const sentLastHour = store.countRepliesLastHour();
     const hourlyLimit = Math.max(1, Number(state.settings.maxRepliesPerHour || 6));
     const maxPerPost = Math.max(1, Number(state.settings.maxRepliesPerPost ?? 10));
@@ -940,15 +953,45 @@ export function createPlaywrightEngine(
     }
 
     busy = true;
+    if (!isManual) autoChecksToday++;
     let replied = 0;
     let checked = 0;
     try {
       const page = await getActivePage("threads");
-      await page.goto("https://www.threads.com/@kido_desk", {
-        waitUntil: "domcontentloaded",
-        timeout: 30000,
-      });
-      await humanDelay(page, 3200, 4800);
+
+      // Natural SPA navigation to profile (light scroll + click profile link) instead of cold reload
+      let navigatedSpa = false;
+      if (isThreadsUrl(page.url())) {
+        await page.mouse.wheel(0, randInt(120, 260)).catch(() => {});
+        await humanDelay(page, 900, 1800);
+        const profileLink = page.locator('a[href="/@kido_desk"]').first();
+        if (await profileLink.isVisible().catch(() => false)) {
+          const box = await profileLink.boundingBox().catch(() => null);
+          if (box && box.width > 0 && box.height > 0) {
+            await page.mouse
+              .move(box.x + box.width * 0.5, box.y + box.height * 0.5, { steps: randInt(7, 14) })
+              .catch(() => {});
+            await humanDelay(page, 180, 400);
+          }
+          await profileLink.click({ timeout: 8000 }).catch(() => {});
+          await humanDelay(page, 2600, 4200);
+          if (page.url().toLowerCase().includes("/@kido_desk")) {
+            navigatedSpa = true;
+          }
+        }
+      }
+
+      if (!navigatedSpa) {
+        await page.goto("https://www.threads.com/@kido_desk", {
+          waitUntil: "domcontentloaded",
+          timeout: 30000,
+        });
+        await humanDelay(page, 3200, 4800);
+      }
+
+      // Gentle human reading scroll on profile
+      await page.mouse.wheel(0, randInt(180, 380)).catch(() => {});
+      await humanDelay(page, 1800, 3200);
 
       const cookies = await page.context().cookies();
       const hasSession = cookies.some((c) => c.name === "sessionid" && c.value.length > 5);
@@ -998,19 +1041,32 @@ export function createPlaywrightEngine(
             }
           }
           list.push({ url: m[1], replyCount });
-          if (list.length >= 3) break;
+          if (list.length >= 5) break;
         }
         return list;
       });
 
       // 2. Scan only posts that actually have NEW comments (skip 0-reply or unchanged handled posts)
+      const changedPosts = [];
+      for (const item of recentPosts) {
+        if (item.replyCount === 0) continue;
+        if (store.countRepliesForPost(item.url) >= maxPerPost) continue;
+        const prev = lastSeenReplyCountByPost.get(item.url);
+        if (prev && prev.count === item.replyCount && prev.fullyHandled) continue;
+        changedPosts.push(item);
+      }
+
+      const maxPostsToOpen = isManual ? 4 : 2;
+      const postsToOpen = changedPosts.slice(0, maxPostsToOpen);
+      const remainingChangedPosts = Math.max(0, changedPosts.length - postsToOpen.length);
+
       const discovered = [];
       const scannedPostCounts = new Map();
-      for (const { url: parentPostUrl, replyCount } of recentPosts) {
-        if (replyCount === 0) continue;
-        if (store.countRepliesForPost(parentPostUrl) >= maxPerPost) continue;
-        const prev = lastSeenReplyCountByPost.get(parentPostUrl);
-        if (prev && prev.count === replyCount && prev.fullyHandled) continue;
+      for (let pIdx = 0; pIdx < postsToOpen.length; pIdx++) {
+        const { url: parentPostUrl, replyCount } = postsToOpen[pIdx];
+        if (pIdx > 0) {
+          await humanDelay(page, 4000, 8500);
+        }
 
         scannedPostCounts.set(parentPostUrl, replyCount);
         try {
@@ -1207,7 +1263,13 @@ export function createPlaywrightEngine(
           });
         }
 
-        await page.goto("https://www.threads.com/", { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => {});
+        const homeLink = page.locator('a[href="/"]').first();
+        if (await homeLink.isVisible().catch(() => false)) {
+          await homeLink.click({ timeout: 5000 }).catch(() => {});
+          await humanDelay(page, 1200, 2200);
+        } else {
+          await page.goto("https://www.threads.com/", { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => {});
+        }
 
         const finalStateDraft = store.readState();
         finalStateDraft.settings.lastCommentCheck = new Date().toISOString();
@@ -1220,7 +1282,7 @@ export function createPlaywrightEngine(
           replied: 0,
           drafted,
           checked,
-          hasMorePending: remainingAfterDraft > 0,
+          hasMorePending: remainingAfterDraft > 0 || remainingChangedPosts > 0,
           message:
             drafted > 0
               ? `Новых комментариев на одобрение: ${drafted} (токены ИИ не потрачены).`

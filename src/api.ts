@@ -1293,12 +1293,27 @@ export const api = {
       15_000
     ),
 
-  stopAllAi: () =>
+  stopAllAi: (scope: "all" | "whatsapp" = "all") =>
     withCloudFallback(
-      () => req<{ ok: boolean; message?: string }>("/api/ai/stop-all", { method: "POST" }),
+      () =>
+        req<{ ok: boolean; message?: string }>("/api/ai/stop-all", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scope }),
+        }),
       async () => {
-        await mutateCloudSettings({ whatsappAutoReply: false, autoReply: false });
-        return { ok: true, message: "ИИ-агент остановлен (синхронизируется с ПК)." };
+        await mutateCloudSettings(
+          scope === "whatsapp"
+            ? { whatsappAutoReply: false }
+            : { whatsappAutoReply: false, autoReply: false }
+        );
+        return {
+          ok: true,
+          message:
+            scope === "whatsapp"
+              ? "ИИ-агент WhatsApp остановлен (синхронизируется с ПК)."
+              : "ИИ-агент остановлен (синхронизируется с ПК).",
+        };
       }
     ),
 

@@ -129,10 +129,31 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
       })
     : "—";
 
-  const modeLabel = status?.settings.autoReply
+  const autoReplyEnabled = Boolean(status?.settings.autoReply);
+
+  async function handleToggleAutoCheck() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const next = !autoReplyEnabled;
+      await api.updateSettings({ autoReply: next });
+      setMessage(
+        next
+          ? "Автопроверка комментариев Threads включена (с антибаном: плавающие интервалы, ночной сон 23:30–08:30)."
+          : "Автопроверка комментариев Threads поставлена на паузу."
+      );
+      await onRefresh();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Не удалось переключить автопроверку");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const modeLabel = autoReplyEnabled
     ? status?.settings.requireReplyApproval !== false
-      ? `Одобрение · ${status.settings.deepseekModel || "deepseek-flash"}`
-      : `Авто · ${status.settings.deepseekModel || "deepseek-flash"}`
+      ? `Одобрение · ${status?.settings.deepseekModel || "deepseek-flash"}`
+      : `Авто · ${status?.settings.deepseekModel || "deepseek-flash"}`
     : "Пауза";
 
   return (
@@ -158,6 +179,14 @@ export function CommentsPanel({ status, onRefresh }: CommentsPanelProps) {
           >
             <RefreshCw size={18} className={busy ? "kido-spin" : ""} />
           </button>
+          <M3Button
+            variant={autoReplyEnabled ? "tonal" : "danger"}
+            onClick={handleToggleAutoCheck}
+            disabled={busy}
+          >
+            <Clock size={15} />
+            {autoReplyEnabled ? "Автопроверка: ВКЛ" : "Автопроверка: Пауза"}
+          </M3Button>
           <M3Button variant="filled" onClick={handleCheckNow} disabled={busy}>
             <Sparkles size={15} />
             Проверить сейчас

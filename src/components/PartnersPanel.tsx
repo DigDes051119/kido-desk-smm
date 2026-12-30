@@ -458,7 +458,12 @@ export function PartnersPanel() {
             <M3Button
               variant="danger"
               disabled={busy}
-              onClick={() => runAction(() => api.stopAllAi(), "ИИ-агент остановлен.")}
+              onClick={() =>
+                runAction(
+                  () => api.stopAllAi("whatsapp"),
+                  "ИИ-агент WhatsApp остановлен (проверка комментариев Threads продолжает работать)."
+                )
+              }
             >
               <Square size={13} />
               Остановить ИИ

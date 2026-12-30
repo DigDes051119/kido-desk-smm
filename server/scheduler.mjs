@@ -26,12 +26,16 @@ export function createScheduler(
 ) {
   let timer = null;
   let running = false;
-  let nextReplyCheckAtMs = 0;
+  let nextReplyCheckAtMs = Date.now() + randomInt(2, 5) * 60 * 1000;
   let nextWhatsappCheckAtMs = Date.now() + 25 * 1000;
   let nextAgentOutreachAtMs = Date.now() + 3 * 60 * 1000;
 
   function triggerWhatsappCheckSoon() {
     nextWhatsappCheckAtMs = 0;
+  }
+
+  function triggerThreadsCheckSoon() {
+    nextReplyCheckAtMs = Date.now() + 20 * 1000;
   }
 
   async function tick() {
@@ -107,6 +111,11 @@ export function createScheduler(
               target.publishedAt = new Date().toISOString();
               target.publishedUrl = result.publishedUrl || null;
               target.updatedAt = new Date().toISOString();
+              // Pull next comment check into the hot 18–28 min window after a new post
+              nextReplyCheckAtMs = Math.min(
+                nextReplyCheckAtMs,
+                now + randomInt(18, 28) * 60 * 1000
+              );
             } else if (result.authRequired) {
               target.status = "paused_auth";
               target.updatedAt = new Date().toISOString();
@@ -152,17 +161,30 @@ export function createScheduler(
         }
       }
 
-      // 3. Auto-reply to Threads comments via DeepSeek (quiet hours + randomized human intervals)
+      // 3. Auto-reply to Threads comments via DeepSeek (quiet hours + adaptive randomized human intervals)
       if (state.settings.autoReply && !playwrightEngine.isBusy()) {
         if (!isNightTimeBishkek(now) && now >= nextReplyCheckAtMs) {
-          const res = await playwrightEngine.processAutoReplies({ maxToSend: 1 });
+          const res = await playwrightEngine.processAutoReplies({
+            maxToSend: 1,
+            isManual: false,
+          });
           onRuntimeChanged?.();
+          const hasFreshPost = state.posts.some((p) => {
+            if (p.platform !== "threads" || p.status !== "published" || !p.publishedAt) {
+              return false;
+            }
+            const pubMs = new Date(p.publishedAt).getTime();
+            return !Number.isNaN(pubMs) && now - pubMs < 2 * 60 * 60 * 1000;
+          });
           if (res?.hasMorePending) {
-            // More unanswered comments waiting — reply again after a random 8–18 min pause
+            // More unanswered comments or changed posts waiting — gentle 8–18 min pause
             nextReplyCheckAtMs = now + randomInt(8, 18) * 60 * 1000;
+          } else if (hasFreshPost) {
+            // Hot window within 2h of a new post — check every random 20–35 min
+            nextReplyCheckAtMs = now + randomInt(20, 35) * 60 * 1000;
           } else {
-            // Caught up — next profile check in a random 45–70 min window
-            nextReplyCheckAtMs = now + randomInt(45, 70) * 60 * 1000;
+            // Caught up — calm daytime interval 40–68 min
+            nextReplyCheckAtMs = now + randomInt(40, 68) * 60 * 1000;
           }
         }
       }
@@ -242,5 +264,5 @@ export function createScheduler(
     }
   }
 
-  return { start, stop, tick, triggerWhatsappCheckSoon };
+  return { start, stop, tick, triggerWhatsappCheckSoon, triggerThreadsCheckSoon };
 }

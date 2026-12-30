@@ -511,57 +511,94 @@ export function createPlaywrightEngine(
         }
 
         const threadReplyText = String(post.threadReply || "").trim();
+        let attachedInComposer = false;
+        let publishedUrl = page.url();
+        const editorsLoc = page.locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]');
+
+        const waitForSecondEditor = async (timeoutMs = 4000) => {
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            const count = await editorsLoc.count().catch(() => 0);
+            if (count >= 2) return true;
+            await page.waitForTimeout(250);
+          }
+          return false;
+        };
+
         if (threadReplyText) {
           await humanDelay(page, 900, 1700);
-          const addToThreadCandidates = [
-            page.locator('[role="dialog"] div[role="button"]:has-text("Дополните ветку")').first(),
-            page.locator('[role="dialog"] div[role="button"]:has-text("Добавить в ветку")').first(),
-            page.locator('[role="dialog"] div[role="button"]:has-text("Add to thread")').first(),
-            page.locator('[role="dialog"] button:has-text("Дополните ветку")').first(),
-            page.locator('[role="dialog"] button:has-text("Добавить в ветку")').first(),
-            page.locator('[role="dialog"] button:has-text("Add to thread")').first(),
-            page.locator('[role="dialog"] span:has-text("Дополните ветку")').first(),
-            page.locator('[role="dialog"] span:has-text("Добавить в ветку")').first(),
-            page.locator('[role="dialog"] span:has-text("Add to thread")').first(),
-            page.locator('div[role="button"]:has-text("Дополните ветку")').first(),
-            page.locator('div[role="button"]:has-text("Добавить в ветку")').first(),
-            page.locator('div[role="button"]:has-text("Add to thread")').first(),
-            page.locator('span:has-text("Дополните ветку")').first(),
-            page.locator('span:has-text("Add to thread")').first(),
-          ];
-          let addedReplySlot = false;
-          for (const loc of addToThreadCandidates) {
-            if (await loc.isVisible().catch(() => false)) {
-              await loc.click({ timeout: 6000 }).catch(() => {});
-              addedReplySlot = true;
-              break;
+
+          // Layer 1: Expanded in-composer "Add to thread" / "Дополнить ветку" / "Добавить в ветку"
+          const addClicked = await page.evaluate(() => {
+            const re = /(дополн\w*\s+(ветк|цепочк)|добав\w*\s+[вк]\s+(ветк|цепочк|публикац)|add\s+to\s+thread|append\s+to\s+thread)/i;
+            const roots = [];
+            const dialog = document.querySelector('[role="dialog"]');
+            if (dialog) roots.push(dialog);
+            roots.push(document);
+
+            for (const root of roots) {
+              const els = root.querySelectorAll('button, div[role="button"], span');
+              for (const el of els) {
+                const txt = String(el.textContent || "").replace(/\s+/g, " ").trim();
+                const aria = String(el.getAttribute?.("aria-label") || "").trim();
+                if (!re.test(txt) && !re.test(aria)) continue;
+                if (txt.length > 60 && !re.test(aria)) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) continue;
+                el.scrollIntoView({ block: "center" });
+                el.click();
+                return true;
+              }
             }
+            return false;
+          }).catch(() => false);
+
+          if (addClicked && (await waitForSecondEditor(4000))) {
+            await humanType(page, editorsLoc.last(), threadReplyText);
+            await humanDelay(page, 1000, 1800);
+            attachedInComposer = true;
+            store.addLog("[threads] Добавлено дополнение ветки в редакторе (2-й пост).", "info");
           }
 
-          if (addedReplySlot) {
-            const editorsLoc = page.locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]');
-            const waitDeadline = Date.now() + 5000;
-            let editorCount = 0;
-            while (Date.now() < waitDeadline) {
-              editorCount = await editorsLoc.count().catch(() => 0);
-              if (editorCount >= 2) break;
-              await page.waitForTimeout(250);
+          // Layer 2: Native Threads Web shortcut (triple Enter)
+          if (!attachedInComposer) {
+            await editor.click({ timeout: 5000 }).catch(() => {});
+            await page.keyboard.press("Control+End").catch(() => {});
+            for (let k = 0; k < 3; k++) {
+              await page.keyboard.press("Enter").catch(() => {});
+              await page.waitForTimeout(180);
             }
-            if (editorCount >= 2) {
+            await page.waitForTimeout(1200);
+            if (await waitForSecondEditor(2500)) {
               await humanType(page, editorsLoc.last(), threadReplyText);
               await humanDelay(page, 1000, 1800);
-              store.addLog("[threads] Добавлено дополнение ветки (2-й пост).", "info");
+              attachedInComposer = true;
+              store.addLog("[threads] Добавлено дополнение ветки через 3×Enter (2-й пост).", "info");
             } else {
+              // Clean up the 3 trailing newlines from Post #1
+              for (let k = 0; k < 3; k++) {
+                await page.keyboard.press("Backspace").catch(() => {});
+                await page.waitForTimeout(120);
+              }
+              const diagLabels = await page.evaluate(() => {
+                const dialog = document.querySelector('[role="dialog"]') || document;
+                const labels = [];
+                for (const el of dialog.querySelectorAll('button, div[role="button"]')) {
+                  const rect = el.getBoundingClientRect();
+                  if (rect.width <= 0 || rect.height <= 0) continue;
+                  const t = String(el.getAttribute("aria-label") || el.textContent || "")
+                    .replace(/\s+/g, " ")
+                    .trim();
+                  if (t && t.length <= 36 && !labels.includes(t)) labels.push(t);
+                  if (labels.length >= 12) break;
+                }
+                return labels;
+              }).catch(() => []);
               store.addLog(
-                "[threads] Поле «Дополните ветку» не открылось — публикуем основной пост.",
+                `[threads] В редакторе не найден слот 2-го поста (${diagLabels.join(" | ")}) — добавим ответом сразу после публикации.`,
                 "warn"
               );
             }
-          } else {
-            store.addLog(
-              "[threads] Кнопка «Дополните ветку» не найдена — публикуем основной пост.",
-              "warn"
-            );
           }
         }
 
@@ -579,10 +616,160 @@ export function createPlaywrightEngine(
           return { ok: false, authRequired: true, message: postChallenge };
         }
 
+        publishedUrl = page.url();
+
+        // Layer 3: Guaranteed post-publish self-reply fallback
+        if (threadReplyText && !attachedInComposer) {
+          try {
+            const sample = String(post.caption || "")
+              .toLowerCase()
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 28);
+
+            await page.goto("https://www.threads.com/@kido_desk", {
+              waitUntil: "domcontentloaded",
+              timeout: 30000,
+            });
+            await humanDelay(page, 3000, 4600);
+
+            const matchedPath = await page.evaluate((needle) => {
+              const cards = Array.from(document.querySelectorAll('[data-pressable-container="true"]'));
+              let freshFallback = null;
+              for (const el of cards) {
+                const link = el.querySelector('a[href^="/@kido_desk/post/"]');
+                if (!link) continue;
+                const href = link.getAttribute("href") || "";
+                const m = href.match(/^(\/@kido_desk\/post\/[^\/?#]+)/);
+                if (!m) continue;
+                const txt = String(el.innerText || "").toLowerCase().replace(/\s+/g, " ").trim();
+                if (needle && txt.includes(needle)) {
+                  return m[1];
+                }
+                if (
+                  !freshFallback &&
+                  !/закрепл|pinned/i.test(txt) &&
+                  /\b(\d+\s*(сек|мин)|just now|now|[1-3]m|s)\b/i.test(txt)
+                ) {
+                  freshFallback = m[1];
+                }
+              }
+              return freshFallback;
+            }, sample);
+
+            if (matchedPath) {
+              const fullPostUrl = `https://www.threads.com${matchedPath}`;
+              await page.goto(fullPostUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+              await humanDelay(page, 2600, 4000);
+              publishedUrl = page.url();
+
+              const alreadyHasSelfReply = await page.evaluate((parentPath) => {
+                let boundaryEl = null;
+                for (const el of Array.from(document.querySelectorAll("h1,h2,h3,span,div"))) {
+                  if (el.children.length > 0) continue;
+                  const t = (el.textContent || "").trim();
+                  if (t === "Связанные ветки" || t === "Related threads") {
+                    boundaryEl = el;
+                    break;
+                  }
+                }
+                const containers = Array.from(
+                  document.querySelectorAll('[data-pressable-container="true"]')
+                );
+                let sawParent = false;
+                for (const el of containers) {
+                  if (
+                    boundaryEl &&
+                    (boundaryEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+                  ) {
+                    break;
+                  }
+                  if (el.querySelector(`a[href^="${parentPath}"]`)) {
+                    sawParent = true;
+                    continue;
+                  }
+                  if (sawParent && el.querySelector('a[href^="/@kido_desk/post/"]')) {
+                    return true;
+                  }
+                }
+                return false;
+              }, matchedPath);
+
+              if (!alreadyHasSelfReply) {
+                const replyEditorLoc = page
+                  .locator('[role="dialog"] [contenteditable="true"], [contenteditable="true"]')
+                  .last();
+                let replyReady = await replyEditorLoc.isVisible().catch(() => false);
+
+                if (!replyReady) {
+                  const inlineTriggers = [
+                    page.locator('div[role="button"]:has-text("Ответьте kido_desk")').first(),
+                    page.locator('span:has-text("Ответьте kido_desk")').first(),
+                    page.locator('div[role="button"]:has-text("Reply to kido_desk")').first(),
+                    page.locator('span:has-text("Reply to kido_desk")').first(),
+                    page.locator(`[data-pressable-container="true"]:has(a[href^="${matchedPath}"]) div[role="button"]:has(title:text-is("Ответ"))`).first(),
+                    page.locator(`[data-pressable-container="true"]:has(a[href^="${matchedPath}"]) div[role="button"]:has(title:text-is("Reply"))`).first(),
+                    page.locator(`[data-pressable-container="true"]:has(a[href^="${matchedPath}"]) [aria-label="Ответ"]`).first(),
+                    page.locator(`[data-pressable-container="true"]:has(a[href^="${matchedPath}"]) [aria-label="Reply"]`).first(),
+                  ];
+                  for (const trig of inlineTriggers) {
+                    if (await trig.isVisible().catch(() => false)) {
+                      await trig.click({ timeout: 8000 }).catch(() => {});
+                      await humanDelay(page, 1200, 2200);
+                      break;
+                    }
+                  }
+                  replyReady = await replyEditorLoc.isVisible().catch(() => false);
+                }
+
+                if (replyReady) {
+                  await humanType(page, replyEditorLoc, threadReplyText);
+                  await humanDelay(page, 900, 1700);
+                  const sendReplyBtn = page
+                    .locator(
+                      '[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post"), button:has-text("Опубликовать"), button:has-text("Post")'
+                    )
+                    .last();
+                  await sendReplyBtn.click({ timeout: 10000 });
+                  await humanDelay(page, 3800, 5600);
+
+                  const afterReplyText = await page.locator("body").innerText().catch(() => "");
+                  const replyChallenge = looksLikeRestrictionOrChallenge(page.url(), afterReplyText);
+                  if (replyChallenge) {
+                    notifyAuthIssue("threads", replyChallenge, true);
+                  } else {
+                    store.addLog(
+                      `[threads] Дополнение ветки опубликовано ответом под постом (${matchedPath}).`,
+                      "info"
+                    );
+                  }
+                } else {
+                  store.addLog(
+                    `[threads] Не открылось поле ответа под постом ${matchedPath} для дополнения ветки.`,
+                    "warn"
+                  );
+                }
+              }
+            } else {
+              store.addLog(
+                "[threads] Свежий пост не найден в профиле @kido_desk для дополнения ветки.",
+                "warn"
+              );
+            }
+
+            await page
+              .goto("https://www.threads.com/", { waitUntil: "domcontentloaded", timeout: 25000 })
+              .catch(() => {});
+          } catch (replyErr) {
+            const replyErrMsg = stripAnsi(replyErr instanceof Error ? replyErr.message : String(replyErr));
+            store.addLog(`[threads] Ошибка дополнения ветки после публикации: ${replyErrMsg}`, "warn");
+          }
+        }
+
         publishedIdsInMemory.add(post.id);
         lastPublishedMsByPlatform.set("threads", Date.now());
         store.addLog(`[threads] Опубликовано: «${post.title}»`, "info");
-        return { ok: true, publishedUrl: page.url() };
+        return { ok: true, publishedUrl };
       }
 
       // Instagram flow

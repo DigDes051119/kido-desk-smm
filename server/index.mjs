@@ -546,6 +546,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     if (typeof b.deepseekModel === "string" && b.deepseekModel.trim()) {
       state.settings.deepseekModel = b.deepseekModel.trim();
     }
+    state.settings.updatedAt = new Date().toISOString();
     store.writeState(state);
     if (!wasWaAuto && state.settings.whatsappAutoReply) {
       scheduler.triggerWhatsappCheckSoon();

@@ -324,19 +324,45 @@ export function createSupabaseSync() {
             const tb = b ? new Date(b).getTime() : 0;
             return ta >= tb ? a : b;
           };
-          local.settings = {
-            ...local.settings,
-            ...remoteSettings,
-            deepseekApiKey: localKey,
-            lastCommentCheck: newerIso(
-              local.settings.lastCommentCheck,
-              remoteSettings.lastCommentCheck
-            ),
-            lastStatsSync: newerIso(
-              local.settings.lastStatsSync,
-              remoteSettings.lastStatsSync
-            ),
-          };
+          const localTs = local.settings.updatedAt
+            ? new Date(local.settings.updatedAt).getTime()
+            : 0;
+          const remoteTs = remoteSettings.updatedAt
+            ? new Date(remoteSettings.updatedAt).getTime()
+            : 0;
+          const preferRemote = localTs === 0 || remoteTs > localTs;
+
+          if (preferRemote) {
+            local.settings = {
+              ...local.settings,
+              ...remoteSettings,
+              deepseekApiKey: localKey,
+              lastCommentCheck: newerIso(
+                local.settings.lastCommentCheck,
+                remoteSettings.lastCommentCheck
+              ),
+              lastStatsSync: newerIso(
+                local.settings.lastStatsSync,
+                remoteSettings.lastStatsSync
+              ),
+            };
+          } else {
+            local.settings = {
+              ...local.settings,
+              deepseekApiKey: localKey,
+              lastCommentCheck: newerIso(
+                local.settings.lastCommentCheck,
+                remoteSettings.lastCommentCheck
+              ),
+              lastStatsSync: newerIso(
+                local.settings.lastStatsSync,
+                remoteSettings.lastStatsSync
+              ),
+            };
+            if (localTs > remoteTs) {
+              pushRuntimeState(local.settings, buildFullRuntimePayload(local)).catch(() => {});
+            }
+          }
         }
         if (rtRes.data.playwright_state) {
           const remotePw = rtRes.data.playwright_state;

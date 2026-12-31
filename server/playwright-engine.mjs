@@ -730,10 +730,14 @@ export function createPlaywrightEngine(
                   await humanDelay(page, 900, 1700);
                   const sendReplyBtn = page
                     .locator(
-                      '[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post"), button:has-text("Опубликовать"), button:has-text("Post")'
+                      '[role="dialog"] div[role="button"]:has-text("Опубликовать"), [role="dialog"] div[role="button"]:has-text("Post"), div[role="button"]:has-text("Опубликовать"), div[role="button"]:has-text("Post"), button:has-text("Опубликовать"), button:has-text("Post"), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has(title:text-is("Ответ")), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has(title:text-is("Reply")), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has-text("Ответ"), [data-pressable-container="true"]:has([contenteditable="true"]) div[role="button"]:has-text("Reply"), [data-pressable-container="true"]:has([contenteditable="true"]) [aria-label="Ответ"], [data-pressable-container="true"]:has([contenteditable="true"]) [aria-label="Reply"]'
                     )
                     .last();
-                  await sendReplyBtn.click({ timeout: 10000 });
+                  if (await sendReplyBtn.isVisible().catch(() => false)) {
+                    await sendReplyBtn.click({ timeout: 10000 });
+                  } else {
+                    await page.keyboard.press("Control+Enter");
+                  }
                   await humanDelay(page, 3800, 5600);
 
                   const afterReplyText = await page.locator("body").innerText().catch(() => "");
@@ -989,9 +993,12 @@ export function createPlaywrightEngine(
         await humanDelay(page, 3200, 4800);
       }
 
-      // Gentle human reading scroll on profile
-      await page.mouse.wheel(0, randInt(180, 380)).catch(() => {});
-      await humanDelay(page, 1800, 3200);
+      // Wait for profile posts to mount BEFORE scrolling (keeps newest post #1 in DOM)
+      await page
+        .locator('[data-pressable-container="true"] a[href*="/@kido_desk/post/"]')
+        .first()
+        .waitFor({ state: "visible", timeout: 10000 })
+        .catch(() => {});
 
       const cookies = await page.context().cookies();
       const hasSession = cookies.some((c) => c.name === "sessionid" && c.value.length > 5);
@@ -1008,57 +1015,168 @@ export function createPlaywrightEngine(
         return { ok: false, authRequired: true, message: reason };
       }
 
-      // 1. Collect @kido_desk's latest 3 posts AND their comment counts directly from the profile page
-      const recentPosts = await page.evaluate(() => {
-        const containers = Array.from(
-          document.querySelectorAll('[data-pressable-container="true"]')
-        );
-        const seen = new Set();
-        const list = [];
-        for (const el of containers) {
-          const a = el.querySelector('a[href*="/@kido_desk/post/"]');
-          if (!a) continue;
-          const href = a.getAttribute("href") || "";
-          const m = href.match(/^(\/@kido_desk\/post\/[^\/?#]+)/i);
-          if (!m || seen.has(m[1])) continue;
-          seen.add(m[1]);
-
-          let replyCount = 0;
-          const buttons = Array.from(el.querySelectorAll('div[role="button"], button'));
-          for (const btn of buttons) {
-            const titles = Array.from(btn.querySelectorAll("title")).map((t) =>
-              (t.textContent || "").trim()
-            );
-            const isReplyBtn =
-              titles.includes("Ответ") ||
-              titles.includes("Reply") ||
-              titles.includes("Комментировать") ||
-              titles.includes("Comment");
-            if (isReplyBtn) {
-              const digits = String(btn.textContent || "").replace(/\D+/g, "");
-              replyCount = digits ? parseInt(digits, 10) : 0;
-              break;
-            }
+      // 1. Collect @kido_desk's latest posts AND their comment counts directly from the profile page
+      const scrapeProfilePosts = async () =>
+        page.evaluate(() => {
+          function parseAbbrevCount(raw) {
+            const text = String(raw || "").trim().toLowerCase();
+            if (!text) return 0;
+            const m = text.match(/(\d+(?:[.,]\d+)?)\s*(тыс|k|млн|m)?/i);
+            if (!m) return 0;
+            let num = parseFloat(m[1].replace(",", "."));
+            if (!Number.isFinite(num)) return 0;
+            const unit = (m[2] || "").toLowerCase();
+            if (unit === "тыс" || unit === "k") num *= 1000;
+            else if (unit === "млн" || unit === "m") num *= 1000000;
+            return Math.round(num);
           }
-          list.push({ url: m[1], replyCount });
-          if (list.length >= 5) break;
-        }
-        return list;
-      });
 
-      // 2. Scan only posts that actually have NEW comments (skip 0-reply or unchanged handled posts)
-      const changedPosts = [];
-      for (const item of recentPosts) {
-        if (item.replyCount === 0) continue;
-        if (store.countRepliesForPost(item.url) >= maxPerPost) continue;
-        const prev = lastSeenReplyCountByPost.get(item.url);
-        if (prev && prev.count === item.replyCount && prev.fullyHandled) continue;
-        changedPosts.push(item);
+          const replyPattern = /^(ответ|ответить|комментировать|комментар|reply|replies|comment)/i;
+          const containers = Array.from(
+            document.querySelectorAll('[data-pressable-container="true"]')
+          );
+          const seen = new Set();
+          const list = [];
+          for (const el of containers) {
+            const a = el.querySelector('a[href*="/@kido_desk/post/"]');
+            if (!a) continue;
+            const href = a.getAttribute("href") || "";
+            const m = href.match(/^(\/@kido_desk\/post\/[^\/?#]+)/i);
+            if (!m || seen.has(m[1])) continue;
+            seen.add(m[1]);
+
+            let replyCount = 0;
+            let replyBtnFound = false;
+            const buttons = Array.from(el.querySelectorAll('div[role="button"], button'));
+            for (const btn of buttons) {
+              const titleMatch = Array.from(btn.querySelectorAll("title")).some((t) =>
+                replyPattern.test((t.textContent || "").trim())
+              );
+              const svgAriaMatch = Array.from(btn.querySelectorAll("svg[aria-label]")).some((s) =>
+                replyPattern.test((s.getAttribute("aria-label") || "").trim())
+              );
+              const btnAriaMatch = replyPattern.test((btn.getAttribute("aria-label") || "").trim());
+
+              if (titleMatch || svgAriaMatch || btnAriaMatch) {
+                replyBtnFound = true;
+                replyCount = parseAbbrevCount(btn.textContent || "");
+                break;
+              }
+            }
+            list.push({ url: m[1], replyCount, replyBtnFound });
+            if (list.length >= 8) break;
+          }
+          return list;
+        });
+
+      let recentPosts = await scrapeProfilePosts();
+      if (recentPosts.length < 6) {
+        await page.mouse.wheel(0, randInt(280, 440)).catch(() => {});
+        await humanDelay(page, 1400, 2400);
+        const extraPosts = await scrapeProfilePosts();
+        const existingUrls = new Set(recentPosts.map((p) => p.url));
+        for (const p of extraPosts) {
+          if (!existingUrls.has(p.url)) {
+            recentPosts.push(p);
+            existingUrls.add(p.url);
+            if (recentPosts.length >= 8) break;
+          }
+        }
       }
 
-      const maxPostsToOpen = isManual ? 4 : 2;
+      // 2. Smart post selection (manual ignores cache & tops up; auto keeps anti-ban guards)
+      let skippedLimit = 0;
+      let skippedZero = 0;
+      let skippedCached = 0;
+      const anyReplyBtnFound = recentPosts.some((p) => p.replyBtnFound);
+      const nowMs = Date.now();
+      const changedPosts = [];
+      let maxPostsToOpen = isManual ? 4 : 2;
+
+      if (isManual) {
+        for (const item of recentPosts) {
+          if (store.countRepliesForPost(item.url) >= maxPerPost) {
+            skippedLimit++;
+            continue;
+          }
+          if (item.replyCount > 0) {
+            changedPosts.push(item);
+          } else {
+            skippedZero++;
+          }
+        }
+        // Always inspect at least top 3 newest non-capped posts on manual check
+        if (changedPosts.length < 3) {
+          const picked = new Set(changedPosts.map((p) => p.url));
+          for (const item of recentPosts) {
+            if (changedPosts.length >= 3) break;
+            if (picked.has(item.url)) continue;
+            if (store.countRepliesForPost(item.url) >= maxPerPost) continue;
+            changedPosts.push(item);
+            picked.add(item.url);
+          }
+        }
+      } else if (anyReplyBtnFound) {
+        for (const item of recentPosts) {
+          if (item.replyCount === 0) {
+            skippedZero++;
+            continue;
+          }
+          if (store.countRepliesForPost(item.url) >= maxPerPost) {
+            skippedLimit++;
+            continue;
+          }
+          const prev = lastSeenReplyCountByPost.get(item.url);
+          if (
+            prev &&
+            prev.count === item.replyCount &&
+            prev.fullyHandled &&
+            nowMs - (prev.checkedAt || 0) < 3 * 60 * 60 * 1000
+          ) {
+            skippedCached++;
+            continue;
+          }
+          changedPosts.push(item);
+        }
+      } else {
+        // Fallback when Threads changed reply SVG markup: check top 2 newest non-capped posts not checked in last 40m
+        for (const item of recentPosts) {
+          if (store.countRepliesForPost(item.url) >= maxPerPost) {
+            skippedLimit++;
+            continue;
+          }
+          const prev = lastSeenReplyCountByPost.get(item.url);
+          if (prev && nowMs - (prev.checkedAt || 0) < 40 * 60 * 1000) {
+            skippedCached++;
+            continue;
+          }
+          changedPosts.push(item);
+        }
+      }
+
       const postsToOpen = changedPosts.slice(0, maxPostsToOpen);
       const remainingChangedPosts = Math.max(0, changedPosts.length - postsToOpen.length);
+
+      store.addLog(
+        `[threads] Профиль @kido_desk: постов=${recentPosts.length}, открываем=${postsToOpen.length} (лимит=${skippedLimit}, без комм=${skippedZero}, без изм=${skippedCached}).`,
+        "info"
+      );
+
+      if (postsToOpen.length === 0 && skippedLimit > 0) {
+        const homeLinkEmpty = page.locator('a[href="/"]').first();
+        if (await homeLinkEmpty.isVisible().catch(() => false)) {
+          await homeLinkEmpty.click({ timeout: 5000 }).catch(() => {});
+          await humanDelay(page, 800, 1400);
+        } else {
+          await page.goto("https://www.threads.com/", { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => {});
+        }
+        const limitState = store.readState();
+        limitState.settings.lastCommentCheck = new Date().toISOString();
+        store.writeState(limitState);
+        const limitMsg = `Все найденные посты с комментариями уже достигли лимита ответов (${maxPerPost} на пост).`;
+        store.addLog(`[threads] ${limitMsg}`, "info");
+        return { ok: true, replied: 0, drafted: 0, checked: 0, hasMorePending: false, message: limitMsg };
+      }
 
       const discovered = [];
       const scannedPostCounts = new Map();
@@ -1074,7 +1192,14 @@ export function createPlaywrightEngine(
             waitUntil: "domcontentloaded",
             timeout: 30000,
           });
-          await humanDelay(page, 3000, 4400);
+          await page
+            .locator('[data-pressable-container="true"]')
+            .first()
+            .waitFor({ state: "visible", timeout: 8000 })
+            .catch(() => {});
+          await humanDelay(page, 2400, 3800);
+          await page.mouse.wheel(0, randInt(240, 420)).catch(() => {});
+          await humanDelay(page, 900, 1600);
 
           const threadText = await page.locator("body").innerText().catch(() => "");
           const innerChallenge = looksLikeRestrictionOrChallenge(page.url(), threadText);
@@ -1260,6 +1385,7 @@ export function createPlaywrightEngine(
           lastSeenReplyCountByPost.set(parentUrl, {
             count,
             fullyHandled: !pendingParentsAfterDraft.has(parentUrl),
+            checkedAt: Date.now(),
           });
         }
 
@@ -1370,6 +1496,7 @@ export function createPlaywrightEngine(
         lastSeenReplyCountByPost.set(parentUrl, {
           count,
           fullyHandled: !pendingParentsAfter.has(parentUrl),
+          checkedAt: Date.now(),
         });
       }
 

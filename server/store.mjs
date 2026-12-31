@@ -32,6 +32,7 @@ function defaultState() {
       deepseekModel: "deepseek-flash",
       lastStatsSync: null,
       lastCommentCheck: null,
+      updatedAt: null,
     },
     playwrightState: {
       instagram: { status: "unknown", lastCheckedAt: null, message: "Не проверялось" },

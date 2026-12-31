@@ -147,7 +147,11 @@ export function createKidoAdminClient(options = {}) {
   async function login() {
     const res = await fetch(`${siteUrl}/api/admin/login`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Origin: siteUrl,
+        Referer: `${siteUrl}/admin`,
+      },
       body: JSON.stringify({ username, password }),
       signal: AbortSignal.timeout(10_000),
     });
@@ -165,6 +169,8 @@ export function createKidoAdminClient(options = {}) {
   async function siteFetch(pathname, init = {}, retried = false) {
     const cookie = cachedCookie || (await login());
     const headers = {
+      Origin: siteUrl,
+      Referer: `${siteUrl}/admin`,
       ...(init.headers || {}),
       Cookie: cookie,
     };

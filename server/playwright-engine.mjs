@@ -4,8 +4,8 @@ import { chromium } from "playwright-core";
 import { generateCommentReply, resolveDeepseekConfig } from "./deepseek-client.mjs";
 import { buildDefaultTopic } from "./seed-content-plan.mjs";
 
-const MIN_POST_COOLDOWN_MS = 4 * 60 * 60 * 1000; // 4 hours between posts per platform
-const MAX_POSTS_PER_DAY = 3; // Max 3 posts per Bishkek calendar day per platform (2 planned + 1 catch-up slot)
+const MIN_POST_COOLDOWN_MS = 3 * 60 * 60 * 1000; // 3 hours between posts per platform (fits 11:30 / 15:30 / 19:30)
+const MAX_POSTS_PER_DAY = 4; // Max 4 posts per Bishkek calendar day per platform (3 planned + 1 catch-up slot)
 const STATS_SYNC_COOLDOWN_MS = 60 * 60 * 1000; // Min 60 min between stats syncs
 const MAX_STATS_POSTS_PER_RUN = 8; // Max 8 recent posts per sync run
 
@@ -278,7 +278,7 @@ export function createPlaywrightEngine(
     if (latestTs > 0) {
       if (!isManual && now - latestTs < MIN_POST_COOLDOWN_MS) {
         const waitMin = Math.ceil((MIN_POST_COOLDOWN_MS - (now - latestTs)) / 60000);
-        return `Защита от бана: пауза между постами 4 ч. Следующая публикация через ~${waitMin} мин.`;
+        return `Защита от бана: пауза между постами 3 ч. Следующая публикация через ~${waitMin} мин.`;
       }
       if (isManual && now - latestTs < 2 * 60 * 1000) {
         const waitSec = Math.ceil((2 * 60 * 1000 - (now - latestTs)) / 1000);

@@ -316,7 +316,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
     const post = state.posts.find((p) => p.id === req.params.id);
     if (!post) return res.status(404).json({ error: "Карточка не найдена" });
 
-    const result = await playwrightEngine.publishPost(post);
+    const result = await playwrightEngine.publishPost(post, { isManual: true });
     const fresh = store.readState();
     const target = fresh.posts.find((p) => p.id === post.id);
     if (target) {

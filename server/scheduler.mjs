@@ -85,13 +85,17 @@ export function createScheduler(
 
       // 2. Auto-publish ready posts whose scheduled time has arrived (oldest first)
       if (state.settings.autoPublish && !playwrightEngine.isBusy()) {
+        const isNight = isNightTimeBishkek(now);
         const dueList = state.posts
-          .filter(
-            (p) =>
-              p.platform === "threads" &&
-              p.status === "ready" &&
-              new Date(p.scheduledAt).getTime() + postJitterMs(p.id) <= now
-          )
+          .filter((p) => {
+            if (p.platform !== "threads" || p.status !== "ready") return false;
+            const schedMs = new Date(p.scheduledAt).getTime();
+            if (Number.isNaN(schedMs)) return false;
+            if (schedMs + postJitterMs(p.id) > now) return false;
+            // Don't dump daytime posts at 00:01 AM Bishkek; wait until 08:30+ unless explicitly scheduled at night
+            if (isNight && !isNightTimeBishkek(schedMs)) return false;
+            return true;
+          })
           .sort(
             (a, b) =>
               new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime()
@@ -99,33 +103,31 @@ export function createScheduler(
         const due = dueList[0];
         if (due) {
           const result = await playwrightEngine.publishPost(due);
-          if (result.rateLimited) {
-            // Keep status as "ready" so it retries after cooldown expires
-            return;
-          }
-          const fresh = store.readState();
-          const target = fresh.posts.find((p) => p.id === due.id);
-          if (target) {
-            if (result.ok) {
-              target.status = "published";
-              target.publishedAt = new Date().toISOString();
-              target.publishedUrl = result.publishedUrl || null;
-              target.updatedAt = new Date().toISOString();
-              // Pull next comment check into the hot 18–28 min window after a new post
-              nextReplyCheckAtMs = Math.min(
-                nextReplyCheckAtMs,
-                now + randomInt(18, 28) * 60 * 1000
-              );
-            } else if (result.authRequired) {
-              target.status = "paused_auth";
-              target.updatedAt = new Date().toISOString();
-            } else {
-              target.status = "failed";
-              target.updatedAt = new Date().toISOString();
+          if (!result.rateLimited) {
+            const fresh = store.readState();
+            const target = fresh.posts.find((p) => p.id === due.id);
+            if (target) {
+              if (result.ok) {
+                target.status = "published";
+                target.publishedAt = new Date().toISOString();
+                target.publishedUrl = result.publishedUrl || null;
+                target.updatedAt = new Date().toISOString();
+                // Pull next comment check into the hot 18–28 min window after a new post
+                nextReplyCheckAtMs = Math.min(
+                  nextReplyCheckAtMs,
+                  now + randomInt(18, 28) * 60 * 1000
+                );
+              } else if (result.authRequired) {
+                target.status = "paused_auth";
+                target.updatedAt = new Date().toISOString();
+              } else {
+                target.status = "failed";
+                target.updatedAt = new Date().toISOString();
+              }
+              store.writeState(fresh);
+              await onPostUpdated?.(target);
+              onRuntimeChanged?.();
             }
-            store.writeState(fresh);
-            await onPostUpdated?.(target);
-            onRuntimeChanged?.();
           }
         }
       }

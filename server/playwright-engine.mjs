@@ -4,7 +4,7 @@ import { chromium } from "playwright-core";
 import { generateCommentReply, resolveDeepseekConfig } from "./deepseek-client.mjs";
 
 const MIN_POST_COOLDOWN_MS = 4 * 60 * 60 * 1000; // 4 hours between posts per platform
-const MAX_POSTS_PER_DAY = 2; // Max 2 posts per Bishkek calendar day per platform
+const MAX_POSTS_PER_DAY = 3; // Max 3 posts per Bishkek calendar day per platform (2 planned + 1 catch-up slot)
 const STATS_SYNC_COOLDOWN_MS = 60 * 60 * 1000; // Min 60 min between stats syncs
 const MAX_STATS_POSTS_PER_RUN = 8; // Max 8 recent posts per sync run
 
@@ -262,27 +262,41 @@ export function createPlaywrightEngine(
     }
   }
 
-  function checkPublishRateLimits(platform) {
+  function checkPublishRateLimits(platform, { isManual = false } = {}) {
     const state = store.readState();
     const now = Date.now();
     const recent = state.posts
       .filter((p) => p.platform === platform && p.status === "published" && p.publishedAt)
       .map((p) => new Date(p.publishedAt).getTime())
-      .filter((ts) => !Number.isNaN(ts));
+      .filter((ts) => !Number.isNaN(ts))
+      .sort((a, b) => b - a);
 
     const memLast = lastPublishedMsByPlatform.get(platform);
-    if (memLast) recent.push(memLast);
-    recent.sort((a, b) => b - a);
+    const latestTs = Math.max(recent[0] || 0, memLast || 0);
 
-    if (recent.length > 0 && now - recent[0] < MIN_POST_COOLDOWN_MS) {
-      const waitMin = Math.ceil((MIN_POST_COOLDOWN_MS - (now - recent[0])) / 60000);
-      return `Защита от бана: пауза между постами 4 ч. Следующая публикация через ~${waitMin} мин.`;
+    if (latestTs > 0) {
+      if (!isManual && now - latestTs < MIN_POST_COOLDOWN_MS) {
+        const waitMin = Math.ceil((MIN_POST_COOLDOWN_MS - (now - latestTs)) / 60000);
+        return `Защита от бана: пауза между постами 4 ч. Следующая публикация через ~${waitMin} мин.`;
+      }
+      if (isManual && now - latestTs < 2 * 60 * 1000) {
+        const waitSec = Math.ceil((2 * 60 * 1000 - (now - latestTs)) / 1000);
+        return `Подождите ~${waitSec} сек. перед повторной ручной публикацией.`;
+      }
     }
 
     const todayKey = bishkekDateKey(now);
-    const todayCount = recent.filter((ts) => bishkekDateKey(ts) === todayKey).length;
-    if (todayCount >= MAX_POSTS_PER_DAY) {
-      return `Защита от бана: достигнут лимит ${MAX_POSTS_PER_DAY} публикации за сегодня для ${platform}.`;
+    let todayCount = recent.filter((ts) => bishkekDateKey(ts) === todayKey).length;
+    if (
+      memLast &&
+      bishkekDateKey(memLast) === todayKey &&
+      !recent.some((ts) => Math.abs(ts - memLast) < 120_000)
+    ) {
+      todayCount += 1;
+    }
+    const maxToday = isManual ? MAX_POSTS_PER_DAY + 1 : MAX_POSTS_PER_DAY;
+    if (todayCount >= maxToday) {
+      return `Защита от бана: достигнут лимит ${maxToday} публикации за сегодня для ${platform}.`;
     }
     return null;
   }
@@ -390,7 +404,7 @@ export function createPlaywrightEngine(
     }
   }
 
-  async function publishPost(post) {
+  async function publishPost(post, { isManual = false } = {}) {
     if (busy) {
       return { ok: false, message: "Playwright сейчас занят другой операцией" };
     }
@@ -404,7 +418,7 @@ export function createPlaywrightEngine(
     }
 
     // Hard safety rate limits checked BEFORE launching Chrome
-    const limitError = checkPublishRateLimits(post.platform);
+    const limitError = checkPublishRateLimits(post.platform, { isManual });
     if (limitError) {
       const nowMs = Date.now();
       const prevLog = lastRateLimitLogMs.get(post.platform) || 0;

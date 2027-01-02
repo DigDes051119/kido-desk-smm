@@ -1022,7 +1022,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
         return { ok: false, authRequired: true, message: "WhatsApp Chrome отключился перед отправкой." };
       }
 
-      const sent = await client.sendMessage(jid, cleanText, { sendSeen: false });
+      const sent = await client.sendMessage(jid, cleanText, { sendSeen: false, linkPreview: false });
       const waId = sent?.id?._serialized || sent?.id?.id || "";
       if (waId) rememberBounded(sentWaIds, waId, 500);
 

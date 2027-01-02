@@ -1121,9 +1121,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
           }
           const target = targets[i];
           const textToSend =
-            Array.isArray(target.messages) && target.messages.length === 0
-              ? buildPartnerPitch(target)
-              : target.initialPitch;
+            String(target.initialPitch || "").trim() || buildPartnerPitch(target);
           const res = await sendMessage(target.id, textToSend);
           if (res.authRequired) {
             store.addLog("[whatsapp] Рассылка приостановлена — подключите WhatsApp Chrome.", "error");
@@ -1287,9 +1285,7 @@ export function createWhatsAppEngine(store, { onNotify, onStateChanged, getSiteS
       return { ok: false, skipped: true, reason: "no_new_partners" };
     }
     const textToSend =
-      Array.isArray(target.messages) && target.messages.length === 0
-        ? buildPartnerPitch(target)
-        : target.initialPitch;
+      String(target.initialPitch || "").trim() || buildPartnerPitch(target);
     store.addLog(
       `[whatsapp] ИИ-агент начинает диалог с ${target.name} (${sentToday + 1}/${MAX_COLD_PER_DAY} за сегодня)...`,
       "info"

@@ -1123,7 +1123,8 @@ export function createPlaywrightEngine(
             return Math.round(num);
           }
 
-          const likeRe = /^(нравится|отметка «нравится»|like|likes)/i;
+          const likeRe = /(нравится|like)/i;
+          const notLikeRe = /(коммент|comment|ответ|reply|репост|repost|поделиться|share)/i;
           const replyRe = /^(ответ|ответить|комментировать|комментар|reply|replies|comment)/i;
           const repostRe = /^(репост|сделать репост|repost|reposts)/i;
           const out = [];
@@ -1147,16 +1148,16 @@ export function createPlaywrightEngine(
               ]
                 .map((x) => x.trim())
                 .filter(Boolean);
-              if (labels.some((l) => likeRe.test(l))) {
-                likes = Math.max(likes, parseNum(btn.textContent || ""));
-              } else if (labels.some((l) => replyRe.test(l))) {
+              if (labels.some((l) => replyRe.test(l))) {
                 comments = Math.max(comments, parseNum(btn.textContent || ""));
               } else if (labels.some((l) => repostRe.test(l))) {
                 reposts = Math.max(reposts, parseNum(btn.textContent || ""));
+              } else if (labels.some((l) => likeRe.test(l) && !notLikeRe.test(l))) {
+                likes = Math.max(likes, parseNum(btn.textContent || ""));
               }
             }
             out.push({ url: m[1], textSnippet, likes, comments, reposts });
-            if (out.length >= 20) break;
+            if (out.length >= 24) break;
           }
           return out;
         });
@@ -1168,7 +1169,7 @@ export function createPlaywrightEngine(
         }
       };
       mergeCards(await scrapeProfileCards());
-      for (let s = 0; s < 3 && scrapedMap.size < 20; s++) {
+      for (let s = 0; s < 4 && scrapedMap.size < 24; s++) {
         await page.mouse.wheel(0, randInt(600, 900)).catch(() => {});
         await humanDelay(page, 1200, 2000);
         mergeCards(await scrapeProfileCards());
@@ -1281,7 +1282,8 @@ export function createPlaywrightEngine(
                 containers[0];
               if (!el) return { likes: 0, comments: 0, views: 0 };
 
-              const likeRe = /^(нравится|отметка «нравится»|like|likes)/i;
+              const likeRe = /(нравится|like)/i;
+              const notLikeRe = /(коммент|comment|ответ|reply|репост|repost|поделиться|share)/i;
               const replyRe = /^(ответ|ответить|комментировать|комментар|reply|replies|comment)/i;
               let likes = 0;
               let comments = 0;
@@ -1293,10 +1295,10 @@ export function createPlaywrightEngine(
                 ]
                   .map((x) => x.trim())
                   .filter(Boolean);
-                if (labels.some((l) => likeRe.test(l))) {
-                  likes = Math.max(likes, parseNum(btn.textContent || ""));
-                } else if (labels.some((l) => replyRe.test(l))) {
+                if (labels.some((l) => replyRe.test(l))) {
                   comments = Math.max(comments, parseNum(btn.textContent || ""));
+                } else if (labels.some((l) => likeRe.test(l) && !notLikeRe.test(l))) {
+                  likes = Math.max(likes, parseNum(btn.textContent || ""));
                 }
               }
               const vm = String(el.innerText || "").match(

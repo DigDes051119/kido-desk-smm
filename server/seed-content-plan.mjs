@@ -230,7 +230,7 @@ const THREAD_REPLIES_BY_TITLE = {
 
 export function buildDefaultTopic(post) {
   const text = `${post?.title || ""} ${post?.rubric || ""} ${post?.caption || ""}`.toLowerCase();
-  if (/ош|регион|кыргызстан|юг кр/.test(text)) {
+  if (/(?:^|[^а-яё])ош(?:е|а|у|ом|ский)?(?=$|[^а-яё])|джалал-абад|регион|кыргызстан|юг кр|каракол|нарын/.test(text)) {
     return "Кыргызстан";
   }
   if (/смог|aqi|воздух|парк|ынтымак|гулять/.test(text)) {

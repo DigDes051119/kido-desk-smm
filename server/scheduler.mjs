@@ -113,10 +113,10 @@ export function createScheduler(
                 target.publishedAt = new Date().toISOString();
                 target.publishedUrl = result.publishedUrl || null;
                 target.updatedAt = new Date().toISOString();
-                // Pull next comment check into the hot 18–28 min window after a new post
+                // Pull next comment check into the golden-hour 12–20 min window after a new post
                 nextReplyCheckAtMs = Math.min(
                   nextReplyCheckAtMs,
-                  now + randomInt(18, 28) * 60 * 1000
+                  now + randomInt(12, 20) * 60 * 1000
                 );
               } else if (result.authRequired) {
                 target.status = "paused_auth";

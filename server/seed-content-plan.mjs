@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { generateViralJanPosts } from "./viral-threads-jan.mjs";
 
 function atBishkek(dateStr, hour = 19, minute = 0) {
   const hh = String(hour).padStart(2, "0");
@@ -1910,8 +1911,52 @@ export function generateSeedContentPlan(baseDateStr = "2026-12-27") {
     },
   ];
 
+  const viralList = generateViralJanPosts();
+  const viralBySlot = new Map(
+    viralList.map((v) => {
+      const mappedHour = v.hour === 10 ? 11 : v.hour === 21 ? 19 : v.hour;
+      return [`${v.dateStr}@${mappedHour}`, v];
+    })
+  );
+
   return raw.map((item, idx) => {
     const dateStr = addDays(baseDateStr, item.dayOffset);
+    if (item.platform === "threads") {
+      const v = viralBySlot.get(`${dateStr}@${item.hour}`);
+      if (v) {
+        return {
+          id: crypto.randomUUID(),
+          platform: "threads",
+          format: "thread",
+          title: v.title,
+          hook: v.hook,
+          caption: v.caption,
+          topic: v.topic,
+          threadReply: v.threadReply,
+          designBrief: v.designBrief,
+          audience: v.audience,
+          rubric: v.rubric,
+          scheduledAt: v.scheduledAt,
+          reminderDaysBefore: 3,
+          status: "ready",
+          media: [],
+          publishedUrl: null,
+          publishedAt: null,
+          metrics: {
+            views: 0,
+            likes: 0,
+            comments: 0,
+            saves: 0,
+            clicks: 0,
+            follows: 0,
+            updatedAt: null,
+          },
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+    }
+
     const reminderDaysBefore = item.format === "reel" ? 4 : 3;
     const media = item.webImage
       ? [

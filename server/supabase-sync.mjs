@@ -43,8 +43,14 @@ function postToRow(post) {
     follows: 0,
     updatedAt: null,
   };
-  const { _threadReply: _omit, ...cleanMetrics } = baseMetrics;
+  const { _threadReply: _omitReply, _topic: _omitTopic, ...cleanMetrics } = baseMetrics;
   const threadReply = String(post.threadReply || "").trim();
+  const topic = String(post.topic || "").trim();
+  const storedMetrics = {
+    ...cleanMetrics,
+    ...(threadReply ? { _threadReply: threadReply } : {}),
+    ...(topic ? { _topic: topic } : {}),
+  };
   return {
     id: post.id,
     platform: post.platform,
@@ -61,7 +67,7 @@ function postToRow(post) {
     media: Array.isArray(post.media) ? post.media : [],
     published_url: post.publishedUrl ?? null,
     published_at: post.publishedAt ?? null,
-    metrics: threadReply ? { ...cleanMetrics, _threadReply: threadReply } : cleanMetrics,
+    metrics: storedMetrics,
     created_at: post.createdAt || new Date().toISOString(),
     updated_at: post.updatedAt || new Date().toISOString(),
   };
@@ -77,7 +83,7 @@ function rowToPost(row) {
     follows: 0,
     updatedAt: null,
   };
-  const { _threadReply, ...cleanMetrics } = rawMetrics;
+  const { _threadReply, _topic, ...cleanMetrics } = rawMetrics;
   return {
     id: row.id,
     platform: row.platform,
@@ -85,6 +91,7 @@ function rowToPost(row) {
     title: row.title,
     hook: row.hook || "",
     caption: row.caption || "",
+    topic: String(row.topic ?? _topic ?? ""),
     threadReply: String(row.thread_reply ?? _threadReply ?? ""),
     designBrief: row.design_brief || "",
     audience: row.audience || "parents",

@@ -634,6 +634,11 @@ export default function App() {
               }}
               onCreateNew={openNewPost}
               onOpenNotifications={() => setNotifOpen(true)}
+              onSyncStats={async () => {
+                const res = await api.syncStats();
+                await loadAll();
+                return res.message || `Обновлено постов: ${res.updated ?? 0}`;
+              }}
               unreadCount={activeNotifs.length}
             />
           )}

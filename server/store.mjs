@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { generateSeedContentPlan } from "./seed-content-plan.mjs";
+import { generateSeedContentPlan, buildDefaultTopic } from "./seed-content-plan.mjs";
 import { generateSeedPartners } from "./seed-partners.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -61,9 +61,16 @@ export function createStore(customDataDir) {
     try {
       const raw = fs.readFileSync(dbPath, "utf8");
       const parsed = JSON.parse(raw);
+      const rawPosts = Array.isArray(parsed.posts) ? parsed.posts : defaultState().posts;
+      const hydratedPosts = rawPosts.map((p) =>
+        p && p.platform === "threads" && !String(p.topic || "").trim()
+          ? { ...p, topic: buildDefaultTopic(p) }
+          : p
+      );
       return {
         ...defaultState(),
         ...parsed,
+        posts: hydratedPosts,
         repliedComments: Array.isArray(parsed.repliedComments)
           ? parsed.repliedComments
           : [],
@@ -193,6 +200,9 @@ export function createStore(customDataDir) {
       .sort((a, b) => (b.metrics?.views || 0) - (a.metrics?.views || 0))
       .slice(0, 5);
 
+    const accountStats = state.playwrightState?.threads?.accountStats || null;
+    const totalThreadsComments = byPlatform.threads.comments || 0;
+    const totalThreadsViews = byPlatform.threads.views || 0;
     const recommendations = [];
     if (publishedPosts.length === 0) {
       recommendations.push(
@@ -201,17 +211,32 @@ export function createStore(customDataDir) {
       recommendations.push(
         "Начните с рубрик «Карта воздуха» и «Боли Бишкека» — они исторически дают лучший CTR в Бишкеке."
       );
+    } else if (totalThreadsViews === 0 && totalThreadsComments === 0) {
+      recommendations.push(
+        "Статистика постов ещё не собрана. Нажмите «Собрать статистику» (или дождитесь автосбора), чтобы увидеть просмотры, лайки, комменты и подписчиков."
+      );
     } else {
+      const topByViews = topPosts[0];
+      if (topByViews && (topByViews.metrics?.views || 0) > 0) {
+        recommendations.push(
+          `Лучший пост: «${topByViews.title}» (${topByViews.metrics.views} просмотров, ${topByViews.metrics.likes || 0} лайков, ${topByViews.metrics.comments || 0} комментов).`
+        );
+      }
       const bestRubric = rubrics[0];
       if (bestRubric && bestRubric.views > 0) {
         recommendations.push(
           `Лучшая рубрика: «${bestRubric.rubric}» (${bestRubric.views} просмотров, ${bestRubric.clicks} кликов). Увеличьте её долю в следующем месяце.`
         );
       }
+      if (totalThreadsComments > 0) {
+        recommendations.push(
+          `Всего комментариев под опубликованными постами Threads: ${totalThreadsComments}. Продолжайте формат вопросов и живых споров.`
+        );
+      }
       const weakestRubric = [...rubrics].reverse().find((r) => r.views > 0);
       if (weakestRubric && weakestRubric.rubric !== bestRubric?.rubric) {
         recommendations.push(
-          `Рубрика «${weakestRubric.rubric}» пока отстаёт (${weakestRubric.views} просмотров). Усильте первые 2 секунды хука или смените визуал.`
+          `Рубрика «${weakestRubric.rubric}» пока отстаёт (${weakestRubric.views} просмотров). Усильте первые 2 секунды хука или тему поста.`
         );
       }
     }
@@ -223,6 +248,7 @@ export function createStore(customDataDir) {
       audiences,
       topPosts,
       recommendations,
+      accountStats,
       lastStatsSync: state.settings.lastStatsSync,
     };
   }

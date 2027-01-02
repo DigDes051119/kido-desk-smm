@@ -13,6 +13,7 @@ import { createSupabaseSync } from "./supabase-sync.mjs";
 import { createKidoAdminClient } from "./kido-admin.mjs";
 import { createWhatsAppEngine } from "./whatsapp-engine.mjs";
 import { buildPartnerPitch } from "./seed-partners.mjs";
+import { buildDefaultTopic } from "./seed-content-plan.mjs";
 import { generatePartnerReply, resolveDeepseekConfig, maskKey } from "./deepseek-client.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -60,6 +61,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   const playwrightEngine = createPlaywrightEngine(store, {
     onAuthRequired: (notif) => notifyWithSync(notif),
     onReplyApprovalNeeded: (notif) => notifyWithSync(notif),
+    onPostUpdated: (post) => supabaseSync.pushPost(post),
   });
   const whatsappEngine = createWhatsAppEngine(store, {
     onNotify: notifyWithSync,
@@ -163,6 +165,10 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       title: String(b.title || "Новый пост").trim(),
       hook: String(b.hook || "").trim(),
       caption: String(b.caption || "").trim(),
+      topic:
+        platform === "threads"
+          ? String(b.topic || "").trim() || buildDefaultTopic(b)
+          : String(b.topic || "").trim(),
       threadReply: String(b.threadReply || "").trim(),
       designBrief: String(b.designBrief || "").trim(),
       audience: b.audience || "parents",
@@ -197,6 +203,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
       "title",
       "hook",
       "caption",
+      "topic",
       "threadReply",
       "designBrief",
       "audience",
@@ -506,7 +513,7 @@ export async function startServer({ port = 4789, dataDir, onNotify } = {}) {
   });
 
   app.post("/api/playwright/sync-stats", async (_req, res) => {
-    const result = await playwrightEngine.syncStats();
+    const result = await playwrightEngine.syncStats({ isManual: true });
     syncRuntime();
     res.json(result);
   });

@@ -216,12 +216,22 @@ export function PlaywrightPanel({
           <M3Button
             variant="yellow"
             disabled={busy}
-            onClick={() =>
-              runAction(
-                () => api.syncStats(),
-                "Сбор статистики с опубликованных постов завершён."
-              )
-            }
+            onClick={async () => {
+              setBusy(true);
+              setMessage(null);
+              try {
+                const res = await api.syncStats();
+                setMessage(
+                  res.message ||
+                    `Сбор статистики завершён (обновлено постов: ${res.updated ?? 0}).`
+                );
+                await onRefresh();
+              } catch (e) {
+                setMessage(e instanceof Error ? e.message : "Ошибка");
+              } finally {
+                setBusy(false);
+              }
+            }}
           >
             <BarChart3 size={15} />
             Собрать статистику
@@ -383,9 +393,28 @@ export function PlaywrightPanel({
       </div>
 
       {/* Analytics Notes */}
-      {analytics && analytics.recommendations.length > 0 && (
-        <div className="m3-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {analytics && (
+        <div className="m3-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <strong style={{ fontSize: 15 }}>Аналитика и корректировка</strong>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 13, color: "var(--ink-secondary)" }}>
+            <span>Подписчики: <strong>{analytics.accountStats?.followers ?? 0}</strong></span>
+            <span>Просмотры: <strong>{analytics.byPlatform.threads.views}</strong></span>
+            <span>Лайки: <strong>{analytics.byPlatform.threads.likes}</strong></span>
+            <span>Комменты: <strong>{analytics.byPlatform.threads.comments}</strong></span>
+            <span>Ср./пост: <strong>{analytics.accountStats?.avgViews ?? 0}</strong></span>
+          </div>
+          {analytics.topPosts && analytics.topPosts.some((tp) => (tp.metrics?.views || 0) > 0) && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-muted)" }}>
+                Топ постов по просмотрам:
+              </span>
+              {analytics.topPosts.slice(0, 5).map((tp) => (
+                <div key={tp.id} className="studio-log-row" style={{ fontSize: 12.5 }}>
+                  <strong>{tp.title}</strong> · {tp.metrics?.views || 0} просм. · {tp.metrics?.likes || 0} лайк. · {tp.metrics?.comments || 0} комм.
+                </div>
+              ))}
+            </div>
+          )}
           {analytics.recommendations.map((rec, i) => (
             <div key={i} style={{ fontSize: 13.5, color: "var(--ink-secondary)", lineHeight: 1.45 }}>
               • {rec}

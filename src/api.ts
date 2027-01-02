@@ -14,6 +14,7 @@ import type {
   PostCard,
   PostMetrics,
   StudioNotification,
+  ThreadsAccountStats,
 } from "./types";
 
 const BASE_KEY = "kido_smm_server_url";
@@ -198,7 +199,7 @@ function rowToPost(row: Record<string, any>): PostCard {
     follows: 0,
     updatedAt: null,
   };
-  const { _threadReply, ...cleanMetrics } = rawMetrics;
+  const { _threadReply, _topic, ...cleanMetrics } = rawMetrics;
   return {
     id: String(row.id),
     platform: row.platform === "threads" ? "threads" : "instagram",
@@ -206,6 +207,7 @@ function rowToPost(row: Record<string, any>): PostCard {
     title: String(row.title ?? ""),
     hook: String(row.hook ?? ""),
     caption: String(row.caption ?? ""),
+    topic: String(row.topic ?? _topic ?? ""),
     threadReply: String(row.thread_reply ?? _threadReply ?? ""),
     designBrief: String(row.design_brief ?? ""),
     audience: row.audience || "parents",
@@ -259,7 +261,11 @@ function rowToNotif(row: Record<string, any>): StudioNotification {
   };
 }
 
-function buildAnalyticsFromPosts(posts: PostCard[], lastStatsSync: string | null): AnalyticsSummary {
+function buildAnalyticsFromPosts(
+  posts: PostCard[],
+  lastStatsSync: string | null,
+  accountStats: ThreadsAccountStats | null = null
+): AnalyticsSummary {
   const byPlatform: AnalyticsSummary["byPlatform"] = {
     instagram: { total: 0, published: 0, ready: 0, needsMedia: 0, views: 0, likes: 0, comments: 0, saves: 0, clicks: 0, follows: 0 },
     threads: { total: 0, published: 0, ready: 0, needsMedia: 0, views: 0, likes: 0, comments: 0, saves: 0, clicks: 0, follows: 0 },
@@ -317,6 +323,7 @@ function buildAnalyticsFromPosts(posts: PostCard[], lastStatsSync: string | null
     audiences,
     topPosts,
     recommendations,
+    accountStats,
     lastStatsSync,
   };
 }
@@ -450,26 +457,19 @@ export const api = {
           hook: (payload.hook || "").trim(),
           caption: (payload.caption || "").trim(),
           design_brief: (payload.designBrief || "").trim(),
-          metrics: (payload.threadReply || "").trim()
-            ? {
-                views: 0,
-                likes: 0,
-                comments: 0,
-                saves: 0,
-                clicks: 0,
-                follows: 0,
-                updatedAt: null,
-                _threadReply: (payload.threadReply || "").trim(),
-              }
-            : {
-                views: 0,
-                likes: 0,
-                comments: 0,
-                saves: 0,
-                clicks: 0,
-                follows: 0,
-                updatedAt: null,
-              },
+          metrics: {
+            views: 0,
+            likes: 0,
+            comments: 0,
+            saves: 0,
+            clicks: 0,
+            follows: 0,
+            updatedAt: null,
+            ...((payload.threadReply || "").trim()
+              ? { _threadReply: (payload.threadReply || "").trim() }
+              : {}),
+            ...((payload.topic || "").trim() ? { _topic: (payload.topic || "").trim() } : {}),
+          },
           audience: payload.audience || "parents",
           rubric: (payload.rubric || "Боли Бишкека").trim(),
           scheduled_at: payload.scheduledAt || new Date(Date.now() + 2 * 86400000).toISOString(),
@@ -495,22 +495,30 @@ export const api = {
         }),
       async () => {
         const updatePayload = postToRow(payload);
-        if (payload.threadReply !== undefined || payload.metrics !== undefined) {
+        if (
+          payload.threadReply !== undefined ||
+          payload.topic !== undefined ||
+          payload.metrics !== undefined
+        ) {
           const { data: existing } = await sb
             .from("smm_posts")
             .select("metrics")
             .eq("id", id)
             .maybeSingle();
           const prevMetrics = (existing?.metrics || {}) as Record<string, unknown>;
-          const { _threadReply: prevReply, ...prevClean } = prevMetrics;
+          const { _threadReply: prevReply, _topic: prevTopic, ...prevClean } = prevMetrics;
           const nextReply =
             payload.threadReply !== undefined
               ? payload.threadReply.trim()
               : String(prevReply || "").trim();
+          const nextTopic =
+            payload.topic !== undefined ? payload.topic.trim() : String(prevTopic || "").trim();
           const nextClean = payload.metrics !== undefined ? payload.metrics : prevClean;
-          updatePayload.metrics = nextReply
-            ? { ...nextClean, _threadReply: nextReply }
-            : nextClean;
+          updatePayload.metrics = {
+            ...nextClean,
+            ...(nextReply ? { _threadReply: nextReply } : {}),
+            ...(nextTopic ? { _topic: nextTopic } : {}),
+          };
         }
         const { data, error } = await sb
           .from("smm_posts")
@@ -636,7 +644,8 @@ export const api = {
           .eq("id", id)
           .maybeSingle();
         const prevReply = String(existing?.metrics?._threadReply || "").trim();
-        const nextMetrics: PostMetrics & { _threadReply?: string } = {
+        const prevTopic = String(existing?.metrics?._topic || "").trim();
+        const nextMetrics: PostMetrics & { _threadReply?: string; _topic?: string } = {
           views: Number(metrics.views ?? 0),
           likes: Number(metrics.likes ?? 0),
           comments: Number(metrics.comments ?? 0),
@@ -645,6 +654,7 @@ export const api = {
           follows: Number(metrics.follows ?? 0),
           updatedAt: new Date().toISOString(),
           ...(prevReply ? { _threadReply: prevReply } : {}),
+          ...(prevTopic ? { _topic: prevTopic } : {}),
         };
         const { data, error } = await sb
           .from("smm_posts")
@@ -670,11 +680,22 @@ export const api = {
       async () => {
         const [postsRes, rtRes] = await Promise.all([
           sb.from("smm_posts").select("*"),
-          sb.from("smm_runtime_state").select("settings").eq("id", "default").maybeSingle(),
+          sb
+            .from("smm_runtime_state")
+            .select("settings, playwright_state")
+            .eq("id", "default")
+            .maybeSingle(),
         ]);
         if (postsRes.error) throw new Error(postsRes.error.message);
         const posts = (postsRes.data ?? []).map(rowToPost);
-        return buildAnalyticsFromPosts(posts, rtRes.data?.settings?.lastStatsSync ?? null);
+        const accountStats =
+          (rtRes.data?.playwright_state?.threads?.accountStats as ThreadsAccountStats | null) ??
+          null;
+        return buildAnalyticsFromPosts(
+          posts,
+          rtRes.data?.settings?.lastStatsSync ?? null,
+          accountStats
+        );
       }
     ),
 
@@ -760,7 +781,7 @@ export const api = {
       45_000
     ),
   syncStats: () =>
-    req<{ ok: boolean; updated?: number }>(
+    req<{ ok: boolean; updated?: number; backfilled?: number; message?: string }>(
       "/api/playwright/sync-stats",
       {
         method: "POST",

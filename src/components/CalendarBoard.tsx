@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Plus, ChevronRight, Instagram, AtSign, Video, Image as ImageIcon } from "lucide-react";
+import { Plus, ChevronRight, Instagram, AtSign, Video, Image as ImageIcon, RefreshCw } from "lucide-react";
 import type { AnalyticsSummary, Platform, PostCard } from "../types";
 import { AUDIENCE_META, FORMAT_META, STATUS_META, StatusDot } from "./M3Components";
 import { resolveMediaUrl } from "../api";
@@ -14,6 +14,7 @@ interface CalendarBoardProps {
   onSelectPost: (post: PostCard) => void;
   onCreateNew: () => void;
   onOpenNotifications: () => void;
+  onSyncStats?: () => Promise<string | void>;
   unreadCount: number;
 }
 
@@ -74,9 +75,27 @@ export function CalendarBoard({
   loading,
   onSelectPost,
   onCreateNew,
+  onSyncStats,
 }: CalendarBoardProps) {
   const [formatFilter, setFormatFilter] = useState<"all" | "post" | "reel">("all");
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const pStats = analytics?.byPlatform[platform];
+  const accountStats = analytics?.accountStats;
+
+  async function handleSyncStats() {
+    if (!onSyncStats || syncing) return;
+    setSyncing(true);
+    setSyncMsg(null);
+    try {
+      const msg = await onSyncStats();
+      if (msg) setSyncMsg(msg);
+    } catch (e) {
+      setSyncMsg(e instanceof Error ? e.message : "Ошибка сбора статистики");
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   const filteredPosts = useMemo(() => {
     const sorted = [...posts].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
@@ -141,9 +160,20 @@ export function CalendarBoard({
           <span className="editorial-card-tag">{FORMAT_META[post.format]}</span>
           <span className="editorial-card-tag">{AUDIENCE_META[post.audience]}</span>
           <span className="editorial-card-tag">{st.label}</span>
+          {post.platform === "threads" && post.topic?.trim() && (
+            <span className="editorial-card-tag">#{post.topic.trim()}</span>
+          )}
           {post.platform === "threads" && post.threadReply?.trim() && (
             <span className="editorial-card-tag">+ ветка</span>
           )}
+          {post.status === "published" &&
+            ((post.metrics?.views || 0) > 0 ||
+              (post.metrics?.likes || 0) > 0 ||
+              (post.metrics?.comments || 0) > 0) && (
+              <span className="editorial-card-tag">
+                👁 {post.metrics?.views || 0} · ❤ {post.metrics?.likes || 0} · 💬 {post.metrics?.comments || 0}
+              </span>
+            )}
           {showReminder && (
             <span className={`editorial-card-tag ${isUrgent ? "is-urgent" : ""}`}>
               За {post.reminderDaysBefore} дн.
@@ -198,6 +228,14 @@ export function CalendarBoard({
 
         {pStats && (
           <div className="metrics-strip" aria-label="Сводка показателей">
+            {accountStats && (
+              <>
+                <span className="metric-item">
+                  Подписчики <strong>{accountStats.followers}</strong>
+                </span>
+                <span className="metric-sep">·</span>
+              </>
+            )}
             <span className="metric-item">
               Просмотры <strong>{pStats.views}</strong>
             </span>
@@ -207,15 +245,65 @@ export function CalendarBoard({
             </span>
             <span className="metric-sep">·</span>
             <span className="metric-item">
-              Клики <strong>{pStats.clicks}</strong>
-            </span>
-            <span className="metric-sep">·</span>
-            <span className="metric-item">
-              Подписки <strong>{pStats.follows}</strong>
+              Комменты <strong>{pStats.comments}</strong>
             </span>
           </div>
         )}
       </header>
+
+      {platform === "threads" && (
+        <div
+          className="m3-card"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            padding: "14px 18px",
+          }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <strong style={{ fontSize: 14.5 }}>
+              Аналитика аккаунта @{accountStats?.username || "kido_desk"}
+            </strong>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 12.5, color: "var(--ink-secondary)" }}>
+              <span>Подписчики: <strong>{accountStats?.followers ?? 0}</strong></span>
+              <span>Просмотры: <strong>{pStats?.views ?? 0}</strong></span>
+              <span>Ср./пост: <strong>{accountStats?.avgViews ?? 0}</strong></span>
+              <span>Лайки: <strong>{pStats?.likes ?? 0}</strong></span>
+              <span>Комменты: <strong>{pStats?.comments ?? 0}</strong></span>
+              {accountStats?.topPostTitle && (accountStats.topPostViews || 0) > 0 && (
+                <span>
+                  Топ: «{accountStats.topPostTitle}» ({accountStats.topPostViews} просм.)
+                </span>
+              )}
+              {analytics?.lastStatsSync && (
+                <span style={{ color: "var(--ink-muted)" }}>
+                  Обновлено: {new Date(analytics.lastStatsSync).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                </span>
+              )}
+            </div>
+            {syncMsg && (
+              <span style={{ fontSize: 12.5, color: "var(--ink-primary)", marginTop: 2 }}>
+                {syncMsg}
+              </span>
+            )}
+          </div>
+          {onSyncStats && (
+            <button
+              type="button"
+              className="filter-pill"
+              onClick={handleSyncStats}
+              disabled={syncing}
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            >
+              <RefreshCw size={14} className={syncing ? "kido-spin" : ""} />
+              {syncing ? "Собираю…" : "Обновить анализ"}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Filter Pill Row (scrollable single line on mobile) */}
       <div className="filter-pill-row">

@@ -134,6 +134,31 @@ const THREAD_REPLIES_BY_TITLE = {
     "Всё для родителей Бишкека собрано в одном месте на kido-desk.com.kg, от детских вещей и врачей до карты чистого воздуха kido-desk.com.kg/map.",
 };
 
+export function buildDefaultTopic(post) {
+  const text = `${post?.title || ""} ${post?.rubric || ""} ${post?.caption || ""}`.toLowerCase();
+  if (/ош|регион|кыргызстан|юг кр/.test(text)) {
+    return "Кыргызстан";
+  }
+  if (/смог|aqi|воздух|парк|ынтымак|гулять/.test(text)) {
+    return "Бишкек";
+  }
+  if (
+    /магазин|мебел|тариф|директ|витрин|отшива|бренд/.test(text) ||
+    post?.audience === "kids_shops" ||
+    post?.audience === "furniture_shops"
+  ) {
+    return "Бишкек";
+  }
+  if (
+    /отдам|продам|обмен|барахол|комбез|обув|игруш|коляск|кроватк|нян|педиатр|садик|врач|стоматолог|логопед|массажист|мам|малыш|груднич|подгузник|новорожд/.test(
+      text
+    )
+  ) {
+    return "Мамы Бишкека";
+  }
+  return "Бишкек";
+}
+
 export function buildDefaultThreadReply(post) {
   const title = String(post?.title || "").trim();
   if (THREAD_REPLIES_BY_TITLE[title]) return THREAD_REPLIES_BY_TITLE[title];
@@ -1156,6 +1181,7 @@ export function generateSeedContentPlan(baseDateStr = "2026-12-27") {
       title: item.title,
       hook: item.hook,
       caption: item.caption,
+      topic: item.platform === "threads" ? item.topic || buildDefaultTopic(item) : "",
       threadReply: item.platform === "threads" ? buildDefaultThreadReply(item) : "",
       designBrief: item.designBrief,
       audience: item.audience,

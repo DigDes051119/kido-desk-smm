@@ -59,6 +59,7 @@ export function PostDetailSheet({
   const [title, setTitle] = useState(post?.title || "");
   const [hook, setHook] = useState(post?.hook || "");
   const [caption, setCaption] = useState(post?.caption || "");
+  const [topic, setTopic] = useState(post?.topic || "");
   const [threadReply, setThreadReply] = useState(post?.threadReply || "");
   const [designBrief, setDesignBrief] = useState(post?.designBrief || "");
   const [audience, setAudience] = useState<Audience>(post?.audience || "parents");
@@ -102,6 +103,7 @@ export function PostDetailSheet({
           title,
           hook,
           caption,
+          topic,
           threadReply,
           designBrief,
           audience,
@@ -119,6 +121,7 @@ export function PostDetailSheet({
           title,
           hook,
           caption,
+          topic,
           threadReply,
           designBrief,
           audience,
@@ -536,16 +539,27 @@ export function PostDetailSheet({
                 </div>
 
                 {platform === "threads" && (
-                  <div className="m3-field">
-                    <label>Дополнить ветку (2-й пост со ссылкой на сайт)</label>
-                    <textarea
-                      className="m3-textarea"
-                      rows={3}
-                      value={threadReply}
-                      onChange={(e) => setThreadReply(e.target.value)}
-                      placeholder="Этот текст Playwright автоматически добавит через кнопку «Дополните ветку» под основным постом."
-                    />
-                  </div>
+                  <>
+                    <div className="m3-field">
+                      <label>Тема в Threads (сообщество)</label>
+                      <input
+                        className="m3-input"
+                        value={topic}
+                        onChange={(e) => setTopic(e.target.value)}
+                        placeholder="Например: Бишкек, Мамы Бишкека, Кыргызстан"
+                      />
+                    </div>
+                    <div className="m3-field">
+                      <label>Дополнить ветку (2-й пост со ссылкой на сайт)</label>
+                      <textarea
+                        className="m3-textarea"
+                        rows={3}
+                        value={threadReply}
+                        onChange={(e) => setThreadReply(e.target.value)}
+                        placeholder="Этот текст Playwright автоматически добавит через кнопку «Дополните ветку» под основным постом."
+                      />
+                    </div>
+                  </>
                 )}
 
                 <div className="m3-field">

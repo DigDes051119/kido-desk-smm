@@ -27,6 +27,7 @@ export function createScheduler(
   let timer = null;
   let running = false;
   let nextReplyCheckAtMs = Date.now() + randomInt(2, 5) * 60 * 1000;
+  let nextStatsSyncAtMs = Date.now() + 8 * 60 * 1000;
   let nextWhatsappCheckAtMs = Date.now() + 25 * 1000;
   let nextAgentOutreachAtMs = Date.now() + 3 * 60 * 1000;
 
@@ -189,6 +190,18 @@ export function createScheduler(
             nextReplyCheckAtMs = now + randomInt(40, 68) * 60 * 1000;
           }
         }
+      }
+
+      // 3.5 Automatic daytime Threads posts & account analytics sync (every 3.5–4.5h)
+      if (!isNightTimeBishkek(now) && !playwrightEngine.isBusy() && now >= nextStatsSyncAtMs) {
+        const lastSyncMs = state.settings.lastStatsSync
+          ? Date.parse(state.settings.lastStatsSync)
+          : 0;
+        if (!lastSyncMs || Number.isNaN(lastSyncMs) || now - lastSyncMs >= 3.5 * 60 * 60 * 1000) {
+          await playwrightEngine.syncStats({ isManual: false });
+          onRuntimeChanged?.();
+        }
+        nextStatsSyncAtMs = now + randomInt(210, 270) * 60 * 1000;
       }
 
       // 4. Process approved WhatsApp actions from Android/PC & lightweight catch-up draft check

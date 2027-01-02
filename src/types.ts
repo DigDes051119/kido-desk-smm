@@ -34,6 +34,7 @@ export interface PostCard {
   title: string;
   hook: string;
   caption: string;
+  topic?: string;
   threadReply?: string;
   designBrief: string;
   audience: Audience;
@@ -61,6 +62,20 @@ export interface StudioNotification {
   createdAt: string;
 }
 
+export interface ThreadsAccountStats {
+  username: string;
+  followers: number;
+  postsAnalyzed: number;
+  totalViews: number;
+  totalLikes: number;
+  totalComments: number;
+  avgViews: number;
+  topPostTitle: string;
+  topPostViews: number;
+  topPostUrl: string | null;
+  syncedAt: string;
+}
+
 export interface AnalyticsSummary {
   totalPosts: number;
   byPlatform: Record<
@@ -82,6 +97,7 @@ export interface AnalyticsSummary {
   audiences: Array<{ audience: string; posts: number; views: number; clicks: number }>;
   topPosts: PostCard[];
   recommendations: string[];
+  accountStats?: ThreadsAccountStats | null;
   lastStatsSync: string | null;
 }
 
@@ -131,7 +147,12 @@ export interface PlaywrightStatus {
   };
   playwrightState: {
     instagram: { status: string; lastCheckedAt: string | null; message: string };
-    threads: { status: string; lastCheckedAt: string | null; message: string };
+    threads: {
+      status: string;
+      lastCheckedAt: string | null;
+      message: string;
+      accountStats?: ThreadsAccountStats | null;
+    };
     logs: Array<{ id: string; level: string; message: string; at: string }>;
   };
   repliedComments?: RepliedComment[];
